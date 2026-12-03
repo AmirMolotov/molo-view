@@ -11,7 +11,10 @@
 <body>
   <header class="app-bar">
     <div class="brand"><span data-icon="mark"></span><span>Molo <strong>View</strong></span></div>
-    <button class="button quiet" id="settings" data-icon="settings">Settings</button>
+    <div class="app-actions">
+      <button class="button quiet" id="layouts" data-icon="layouts">Layouts</button>
+      <button class="button quiet" id="settings" data-icon="settings">Settings</button>
+    </div>
   </header>
   <main>
     <section class="workspace-heading" aria-labelledby="workspace-title">
@@ -36,6 +39,24 @@
       <span id="opacity-status"></span>
     </footer>
   </main>
+
+  <dialog id="layouts-dialog" aria-labelledby="layouts-title">
+    <div class="dialog-header"><h2 id="layouts-title">Layouts</h2><button class="button icon quiet close-dialog" data-icon="close" aria-label="Close"></button></div>
+    <form id="layout-form">
+      <label for="layout-name">Save the current wall</label>
+      <div class="input-row">
+        <input id="layout-name" type="text" placeholder="Layout name" maxlength="64" required>
+        <button class="button primary" id="save-layout" type="submit">Save layout</button>
+      </div>
+      <label class="check layout-sources"><input id="layout-sources" type="checkbox" checked> Include video sources</label>
+    </form>
+    <section class="layout-library" aria-labelledby="saved-layouts-title">
+      <h3 id="saved-layouts-title">Saved layouts</h3>
+      <p id="layout-empty" class="hint">Loading layouts…</p>
+      <ul id="layout-list" class="layout-list"></ul>
+    </section>
+    <p id="layout-status" class="hint" role="status" hidden></p>
+  </dialog>
 
   <dialog id="source-dialog" aria-labelledby="source-title">
     <div class="dialog-header"><h2 id="source-title">Choose a source</h2><button class="button icon quiet close-dialog" data-icon="close" aria-label="Close"></button></div>
@@ -76,7 +97,7 @@
           <strong>Add a source</strong>
           <span>Video link or local file</span>
         </div>
-        <span class="tile-message" role="status" hidden></span>
+        <div class="tile-message" hidden><span role="status"></span><button class="button outlined" type="button" hidden>Allow file access</button></div>
         <span class="audio-indicator" data-icon="volume" hidden>Audio</span>
       </div>
       <div class="tile-bar">

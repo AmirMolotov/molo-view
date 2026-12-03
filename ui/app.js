@@ -3,6 +3,9 @@ const wall = $("#wall");
 const splitter = $("#splitter");
 const sourceDialog = $("#source-dialog");
 const settingsDialog = $("#settings-dialog");
+const layoutsDialog = $("#layouts-dialog");
+const layoutName = $("#layout-name");
+const saveLayoutButton = $("#save-layout");
 const opacity = $("#opacity");
 const urlInput = $("#source-url");
 const filePicker = $("#file-picker");
@@ -16,6 +19,7 @@ const icons = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   grid: '<rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M12 4v16M4 12h16"/>',
+  layouts: '<rect x="7" y="7" width="13" height="13" rx="2"/><path d="M15 7V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1"/>',
   focus: '<rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M14 4v16m0-8h6"/>',
   play: '<path d="m8 5 12 7-12 7z" fill="currentColor" stroke-linejoin="round"/>',
   pause: '<path d="M9 5v14m6-14v14" stroke-width="2.8"/>',
@@ -47,24 +51,106 @@ const storageKey = "molo-view-wall-v1";
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
 const tiles = [];
-let mode = saved.mode === "grid" ? "grid" : "focus";
-let split = Math.min(layout.maxSplit, Math.max(layout.minSplit, Number(saved.split) || 66));
+let mode;
+let split;
 let dim = Math.min(100, Math.max(20, Number(saved.dim) || 78));
 let lead = null;
 let audible = null;
 let editing = null;
 let youtubeAPI;
+let layoutsDB;
+let savedLayouts = [];
 
-function save() {
-  const persistent = item => item && item.kind !== "file";
-  const state = {
-    mode, split, dim, lead: tiles.indexOf(lead),
+function wallSnapshot(sourceForStorage) {
+  return {
+    mode, split, lead: tiles.indexOf(lead),
     tiles: tiles.map(tile => ({
-      source: persistent(tile.source) ? tile.source : null,
-      queue: tile.queue.filter(persistent),
+      source: tile.source ? sourceForStorage(tile.source) : null,
+      queue: tile.queue.map(sourceForStorage).filter(Boolean),
     })),
   };
+}
+
+function save() {
+  const state = { ...wallSnapshot(source => source.kind === "file" ? null : source), dim };
   try { localStorage.setItem(storageKey, JSON.stringify(state)); } catch {}
+}
+
+async function layoutStorage(mode, operation) {
+  layoutsDB ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open("molo-view-layouts", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("layouts", { keyPath: "key" });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  }).catch(error => {
+    layoutsDB = null;
+    throw error;
+  });
+  const db = await layoutsDB;
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction("layouts", mode);
+    const request = operation(transaction.objectStore("layouts"));
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onabort = () => reject(transaction.error || request.error);
+  });
+}
+
+function restoreWall(state) {
+  setAudio(null);
+  for (const tile of tiles.splice(0)) {
+    detach(tile);
+    tile.element.remove();
+  }
+  mode = state.mode === "grid" ? "grid" : "focus";
+  split = Number(state.split) || 66;
+  const entries = Array.isArray(state.tiles) && state.tiles.length ? state.tiles : [...samples.map(source => ({ source })), {}];
+  entries.slice(0, layout.maxTiles).forEach(({ source, queue }) => {
+    addTile(source ? { ...source } : null, Array.isArray(queue) ? queue.map(item => ({ ...item })) : []);
+  });
+  lead = tiles[state.lead] || tiles[0];
+  applyLayout();
+}
+
+function layoutStatus(text) {
+  const status = $("#layout-status");
+  status.textContent = text;
+  status.hidden = !text;
+}
+
+function updateSaveLabel() {
+  const key = layoutName.value.trim().toLowerCase();
+  saveLayoutButton.textContent = savedLayouts.some(layout => layout.key === key) ? "Update layout" : "Save layout";
+}
+
+function renderLayouts() {
+  const list = $("#layout-list");
+  list.replaceChildren();
+  const empty = $("#layout-empty");
+  empty.hidden = savedLayouts.length > 0;
+  empty.textContent = "No saved layouts yet.";
+  for (const preset of savedLayouts) {
+    const row = document.createElement("li");
+    const info = document.createElement("div");
+    const name = document.createElement("strong");
+    const detail = document.createElement("p");
+    const open = document.createElement("button");
+    const count = preset.tiles.length;
+    name.textContent = preset.name;
+    detail.className = "hint";
+    detail.textContent = `${preset.mode === "grid" ? "Grid" : "Focus"} · ${count} ${count === 1 ? "tile" : "tiles"} · ${preset.withSources ? "Sources included" : "Layout only"}`;
+    open.className = "button outlined";
+    open.textContent = "Open";
+    open.setAttribute("aria-label", `Open ${preset.name}`);
+    open.onclick = () => {
+      layoutsDialog.close();
+      restoreWall(preset);
+      save();
+    };
+    info.append(name, detail);
+    row.append(info, open);
+    list.append(row);
+  }
+  updateSaveLabel();
 }
 
 function webURL(value) {
@@ -168,8 +254,10 @@ function updateTile(tile) {
 }
 
 function message(tile, value = "") {
-  tile.message.textContent = value;
+  tile.messageText.textContent = value;
   tile.message.hidden = !value;
+  tile.permission.hidden = true;
+  tile.permission.onclick = null;
 }
 
 function fail(tile, reason) {
@@ -199,7 +287,8 @@ function addTile(source = null, queue = []) {
     element, source: null, queue, revision: 0,
     title: $("h2", element), detail: $(".tile-info p", element),
     picture: $(".picture", element), empty: $(".empty", element),
-    message: $(".tile-message", element), indicator: $(".audio-indicator", element),
+    message: $(".tile-message", element), messageText: $(".tile-message [role=status]", element),
+    permission: $(".tile-message button", element), indicator: $(".audio-indicator", element),
     play: $(".play", element), seek: $(".seek", element), next: $(".next", element),
     promote: $(".promote", element),
   };
@@ -386,6 +475,30 @@ async function loadSource(tile, source, autoPlay = false) {
     if (source.kind === "youtube") {
       await youtubePlayer(tile, source, revision, autoPlay);
     } else {
+      if (source.kind === "file" && source.handle) {
+        const permission = await source.handle.queryPermission({ mode: "read" });
+        if (tile.revision !== revision) return;
+        if (permission !== "granted") {
+          fail(tile, "Allow access to reopen this local video.");
+          tile.permission.hidden = false;
+          tile.permission.onclick = async () => {
+            tile.permission.disabled = true;
+            try {
+              if (await source.handle.requestPermission({ mode: "read" }) === "granted" && tile.revision === revision) {
+                loadSource(tile, source, true);
+              }
+            } catch {
+              if (tile.revision === revision) fail(tile, "Choose the local file again to restore access.");
+            } finally {
+              tile.permission.disabled = false;
+            }
+          };
+          return;
+        }
+        const file = await source.handle.getFile();
+        if (tile.revision !== revision) return;
+        source = { ...source, file };
+      }
       if (source.kind === "web") {
         tile.controller = new AbortController();
         const response = await fetch("/resolve", {
@@ -405,7 +518,9 @@ async function loadSource(tile, source, autoPlay = false) {
     }
     if (tile.revision === revision) updateTile(tile);
   } catch (error) {
-    if (tile.revision === revision) fail(tile, error.message || "The video could not load.");
+    if (tile.revision === revision) fail(tile, source.kind === "file"
+      ? "The local file is unavailable. Choose it again to restore playback."
+      : error.message || "The video could not load.");
   }
 }
 
@@ -442,6 +557,56 @@ $("#settings").onclick = () => {
   settingsDialog.showModal();
   setAudio(null);
 };
+$("#layouts").onclick = async () => {
+  layoutsDialog.showModal();
+  setAudio(null);
+  $("#layout-list").replaceChildren();
+  $("#layout-empty").hidden = false;
+  $("#layout-empty").textContent = "Loading layouts…";
+  saveLayoutButton.disabled = true;
+  layoutStatus("");
+  try {
+    savedLayouts = await layoutStorage("readonly", store => store.getAll());
+    renderLayouts();
+    saveLayoutButton.disabled = false;
+  } catch {
+    $("#layout-empty").textContent = "Saved layouts are unavailable in this browser profile.";
+  }
+};
+layoutName.oninput = () => {
+  layoutName.setCustomValidity("");
+  updateSaveLabel();
+};
+$("#layout-form").onsubmit = async event => {
+  event.preventDefault();
+  if (saveLayoutButton.disabled) return;
+  const name = layoutName.value.trim();
+  if (!name) {
+    layoutName.setCustomValidity("Enter a name for this layout.");
+    layoutName.reportValidity();
+    return;
+  }
+  const key = name.toLowerCase();
+  const withSources = $("#layout-sources").checked;
+  const preset = { name, key, withSources, ...wallSnapshot(source => withSources ? source : null) };
+  const index = savedLayouts.findIndex(item => item.key === key);
+  saveLayoutButton.disabled = true;
+  try {
+    await layoutStorage("readwrite", store => index === -1 ? store.add(preset) : store.put(preset));
+    if (index === -1) savedLayouts.push(preset);
+    else savedLayouts[index] = preset;
+    savedLayouts.sort((a, b) => a.name.localeCompare(b.name));
+    layoutName.value = "";
+    renderLayouts();
+    layoutStatus(`Saved “${name}”.`);
+  } catch (error) {
+    layoutStatus(error?.name === "QuotaExceededError"
+      ? "There is insufficient storage for these files. Try saving the grid alone."
+      : "Could not save this layout. Try opening Layouts again.");
+  } finally {
+    saveLayoutButton.disabled = false;
+  }
+};
 playAll.onclick = () => {
   const action = tiles.some(tile => tile.playing) ? "pause" : "play";
   tiles.forEach(tile => { if (!tile.failed) tile.player?.[action](); });
@@ -468,7 +633,24 @@ $("#source-form").onsubmit = event => {
 };
 urlInput.oninput = () => urlInput.setCustomValidity("");
 sourceDialog.addEventListener("close", () => urlInput.setCustomValidity(""));
-$("#browse").onclick = () => filePicker.click();
+$("#browse").onclick = async () => {
+  if (!window.showOpenFilePicker) {
+    filePicker.click();
+    return;
+  }
+  const tile = editing;
+  try {
+    const handles = await window.showOpenFilePicker({
+      multiple: true,
+      types: [{ description: "Video files", accept: { "video/*": [".mkv", ".mp4", ".webm", ".mov", ".m4v", ".ogv"] } }],
+    });
+    if (sourceDialog.open && editing === tile) {
+      chooseSources(handles.map(handle => ({ kind: "file", title: handle.name, handle })));
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") filePicker.click();
+  }
+};
 filePicker.onchange = () => chooseSources(Array.from(filePicker.files, file => ({ kind: "file", title: file.name, file })));
 document.querySelectorAll(".close-dialog").forEach(button => {
   button.onclick = () => button.closest("dialog").close();
@@ -507,7 +689,4 @@ applyIcons(document);
 setDim(dim);
 splitter.setAttribute("aria-valuemin", layout.minSplit);
 splitter.setAttribute("aria-valuemax", layout.maxSplit);
-const startingTiles = Array.isArray(saved.tiles) && saved.tiles.length ? saved.tiles : [...samples.map(source => ({ source })), {}];
-startingTiles.slice(0, layout.maxTiles).forEach(({ source, queue }) => addTile(source, Array.isArray(queue) ? queue : []));
-lead = tiles[saved.lead] || tiles[0];
-applyLayout();
+restoreWall(saved);
