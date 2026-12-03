@@ -901,6 +901,15 @@ function nativePlayer(tile, source, autoPlay) {
   video.addEventListener("click", () => {
     if (!hoverAudioOnly) video.paused ? play() : video.pause();
   });
+  if (source.kind === "file") {
+    video.addEventListener("contextmenu", event => {
+      if (event.button !== 2) return;
+      event.preventDefault();
+      if (video.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        video.currentTime = Math.max(0, video.currentTime - 5);
+      }
+    });
+  }
   tile.picture.append(video);
   tile.video = video;
   tile.player = {
