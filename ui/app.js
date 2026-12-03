@@ -216,8 +216,19 @@ function applyFraming(tile) {
     video.style.setProperty("object-view-box", tile.framing ? `inset(${top}% ${right}% ${bottom}% ${left}%)` : "");
     video.classList.toggle("is-framed", !!tile.framing);
     video.toggleAttribute("data-stretch", stretch);
+    sizeFramedVideo(video, tile.framing);
   }
   queueSitePlacement();
+}
+
+function sizeFramedVideo(video, framing) {
+  if (!framing || !video.videoWidth || !video.videoHeight) {
+    video.style.removeProperty("--crop-aspect");
+    return;
+  }
+  const { top, right, bottom, left } = framing;
+  const aspect = video.videoWidth * (100 - left - right) / (video.videoHeight * (100 - top - bottom));
+  video.style.setProperty("--crop-aspect", aspect);
 }
 
 function showCropValues() {
@@ -302,9 +313,13 @@ function automaticColumns() {
   return layout.columns[Math.min(tiles.length, layout.columns.length - 1)];
 }
 
+function currentColumns() {
+  return customColumns ?? (singleColumn.matches ? 1 : automaticColumns());
+}
+
 function applyLayout() {
   const narrow = !customColumns && singleColumn.matches;
-  const columns = customColumns ?? (narrow ? 1 : automaticColumns());
+  const columns = currentColumns();
   const rows = Math.ceil(tiles.length / columns);
   const rowKey = narrow ? "narrowRows" : "gridRows";
   wallArea.style.setProperty("--wall-min", `${Math.max(440, rows * 215)}px`);
@@ -370,24 +385,44 @@ function updateGridSetup() {
 }
 
 $("#grid-setup").onclick = () => {
-  gridColumns.value = customColumns ?? automaticColumns();
+  gridColumns.value = currentColumns();
   gridRows.value = Math.max(1, Math.ceil(tiles.length / Number(gridColumns.value)));
   gridEmpty.checked = false;
   updateGridSetup();
   gridDialog.showModal();
   setAudio(null);
 };
+for (const [button, field] of [["#add-row", gridRows], ["#add-column", gridColumns]]) {
+  $(button).onclick = () => {
+    field.value = field.validity.valid ? field.valueAsNumber + 1 : 1;
+    updateGridSetup();
+  };
+}
 $("#grid-form").oninput = updateGridSetup;
 $("#grid-form").onsubmit = event => {
   event.preventDefault();
-  const { columns, count, valid, occupied } = gridRequest();
+  const { rows, columns, count, valid, occupied } = gridRequest();
   if (!valid || (occupied && !gridEmpty.checked)) return;
+  const oldColumns = currentColumns();
+  const expands = !gridEmpty.checked && columns > oldColumns && rows >= Math.ceil(tiles.length / oldColumns);
   if (gridEmpty.checked) {
     for (const tile of tiles.splice(0)) removeTile(tile);
   } else {
     for (const tile of tiles.splice(count)) removeTile(tile);
   }
+  const oldCount = tiles.length;
   while (tiles.length < count) addTile();
+  if (expands) {
+    const oldTiles = tiles.slice(0, oldCount);
+    const newTiles = tiles.slice(oldCount);
+    let nextBlank = 0;
+    for (let index = 0; index < count; index++) {
+      const column = index % columns;
+      const oldIndex = Math.floor(index / columns) * oldColumns + column;
+      tiles[index] = (column < oldColumns && oldTiles[oldIndex]) || newTiles[nextBlank++];
+    }
+    syncTileOrder();
+  }
   customColumns = columns;
   weights = {};
   gridDialog.close();
@@ -457,17 +492,20 @@ function connectResize(tile) {
   };
 }
 
-function moveTile(tile, target) {
-  const from = tiles.indexOf(tile);
-  const to = tiles.indexOf(target);
-  if (from < 0 || to < 0 || from === to) return;
-  [tiles[from], tiles[to]] = [tiles[to], tiles[from]];
+function syncTileOrder() {
   tiles.forEach((item, index) => {
     const next = wall.children[index];
     if (item.element === next) return;
     if (wall.moveBefore) wall.moveBefore(item.element, next ?? null);
     else wall.insertBefore(item.element, next ?? null);
   });
+}
+
+function moveTile(tile, target) {
+  const from = tiles.indexOf(tile);
+  const to = tiles.indexOf(target);
+  if (from < 0 || to < 0 || from === to) return;
+  [tiles[from], tiles[to]] = [tiles[to], tiles[from]];
   applyLayout();
   save();
   $("#drag-announcement").textContent = `${tile.title.textContent} moved to tile ${to + 1}.`;
@@ -614,7 +652,7 @@ function updateTile(tile) {
   tile.element.classList.toggle("is-website", tile.source?.kind === "site");
   tile.websiteSlot.textContent = tile.source?.kind === "site" ? tile.title.textContent : "";
   tile.empty.hidden = !!tile.source;
-  const kind = { demo: "Sample video", file: "Local file", direct: "Direct video", site: "Website · use its own controls" }[tile.source?.kind] || "No source";
+  const kind = { demo: "Sample video", file: "Local file", direct: "Direct video", site: "Website · drop sources here" }[tile.source?.kind] || "No source";
   tile.play.hidden = tile.seek.hidden = tile.source?.kind === "site";
   tile.detail.textContent = tile.queue.length ? `${kind} · ${tile.queue.length} queued` : kind;
   icon(tile.play, tile.playing ? "pause" : "play");
@@ -685,6 +723,7 @@ function addTile(source = null, queue = [], framing) {
   observeScreens.observe(tile.screen);
   connectResize(tile);
   connectMove(tile);
+  connectSourceDrop(tile);
   updateTile(tile);
   if (source) loadSource(tile, source);
   return tile;
@@ -736,6 +775,7 @@ function nativePlayer(tile, source, autoPlay) {
   video.addEventListener("ended", () => {
     if (video.isConnected) nextVideo(tile);
   });
+  video.addEventListener("resize", () => sizeFramedVideo(video, tile.framing));
   video.addEventListener("error", () => {
     if (video.isConnected) fail(tile, "This video could not play. Try an MP4 or WebM file or another link.");
   });
@@ -808,11 +848,7 @@ async function loadSource(tile, source, autoPlay = false) {
   }
 }
 
-function chooseSources(sources) {
-  if (!editing || !sources.length) return;
-  const tile = editing;
-  const append = queueMode.checked && tile.source;
-  sourceDialog.close();
+function assignSources(tile, sources, append) {
   if (append) {
     tile.queue.push(...sources);
     updateTile(tile);
@@ -822,6 +858,48 @@ function chooseSources(sources) {
   }
   save();
 }
+
+function chooseSources(sources) {
+  if (!editing || !sources.length) return;
+  sourceDialog.close();
+  assignSources(editing, sources, queueMode.checked && editing.source);
+}
+
+function connectSourceDrop(tile) {
+  const acceptsDrop = event => event.dataTransfer?.types.some(type =>
+    ["Files", "text/uri-list", "text/plain"].includes(type));
+  tile.element.ondragover = event => {
+    if (!acceptsDrop(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    tile.element.classList.add("is-source-drop");
+  };
+  tile.element.ondragleave = event => {
+    if (!tile.element.contains(event.relatedTarget)) tile.element.classList.remove("is-source-drop");
+  };
+  tile.element.ondrop = event => {
+    tile.element.classList.remove("is-source-drop");
+    if (!acceptsDrop(event)) return;
+    event.preventDefault();
+    const { files } = event.dataTransfer;
+    const sources = [...files].filter(file => file.type.startsWith("video/") ||
+      /\.(mp4|webm|ogv|ogg|mov|m4v|mkv|avi|wmv|mpeg|mpg|ts|m2ts|flv|3gp)$/i.test(file.name))
+      .map(file => ({ kind: "file", title: file.name, file }));
+    if (!files.length) {
+      const links = event.dataTransfer.getData("text/uri-list") || event.dataTransfer.getData("text/plain");
+      for (const link of links.split(/\r?\n/)) {
+        const value = link.trim();
+        if (!/^https?:\/\//i.test(value)) continue;
+        try { sources.push(sourceFromURL(value)); } catch {}
+      }
+    }
+    if (sources.length) assignSources(tile, sources, false);
+  };
+}
+
+// Keep Windows from navigating away if a file or link misses a pane.
+document.addEventListener("dragover", event => event.preventDefault());
+document.addEventListener("drop", event => event.preventDefault());
 
 $("#add-tile").onclick = () => {
   addTile();

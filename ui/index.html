@@ -79,6 +79,10 @@
         </div>
         <div class="grid-preview" id="grid-preview" aria-hidden="true"></div>
       </div>
+      <div class="grid-axis-actions">
+        <button class="button outlined" id="add-row" type="button" data-icon="plus">Add row</button>
+        <button class="button outlined" id="add-column" type="button" data-icon="plus">Add column</button>
+      </div>
       <p class="hint" id="grid-status" role="status"></p>
       <div class="dialog-footer">
         <label class="check"><input id="grid-empty" type="checkbox"> Start with empty tiles</label>
@@ -149,12 +153,12 @@
         <div class="empty">
           <button class="empty-add" data-icon="plus" aria-label="Choose a video source"></button>
           <strong>Add a source</strong>
-          <span>Video link or local file</span>
+          <span>Drop a video file or link</span>
         </div>
         <div class="tile-message" hidden><span role="status"></span><button class="button outlined" type="button" hidden>Allow file access</button></div>
         <span class="audio-indicator" data-icon="volume" hidden>Audio</span>
       </div>
-      <div class="tile-bar">
+      <div class="tile-bar" title="Drop a video file or link to change this pane’s source">
         <div class="tile-info"><h2></h2><p></p></div>
         <div class="tile-controls">
           <button class="button icon quiet play" aria-label="Play" data-icon="play"></button>

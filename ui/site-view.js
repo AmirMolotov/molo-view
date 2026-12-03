@@ -4,6 +4,44 @@ token => {
   const sheet = new CSSStyleSheet();
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   let framing;
+  const videos = new Set();
+  const sizeObserver = new ResizeObserver(entries => entries.forEach(({ target }) => fitVideo(target)));
+  const videoObserver = new MutationObserver(syncVideos);
+
+  function fitVideo(video) {
+    if (!framing || framing.stretch) return;
+    const { top, right, bottom, left } = framing;
+    const width = video.videoWidth * (100 - left - right);
+    const height = video.videoHeight * (100 - top - bottom);
+    if (!width || !height || !video.clientWidth || !video.clientHeight) return;
+    const ratio = (width * video.clientHeight) / (height * video.clientWidth);
+    video.style.setProperty("--molo-crop-scale", `${Math.min(1, ratio)} ${Math.min(1, 1 / ratio)}`);
+  }
+
+  function stopFitting(video) {
+    sizeObserver.unobserve(video);
+    video.removeEventListener("resize", fitOnResize);
+    video.style.removeProperty("--molo-crop-scale");
+    videos.delete(video);
+  }
+
+  function fitOnResize(event) {
+    fitVideo(event.currentTarget);
+  }
+
+  function syncVideos() {
+    for (const video of videos) {
+      if (!video.isConnected) stopFitting(video);
+    }
+    for (const video of document.querySelectorAll("video")) {
+      if (!videos.has(video)) {
+        videos.add(video);
+        sizeObserver.observe(video);
+        video.addEventListener("resize", fitOnResize);
+        fitVideo(video);
+      }
+    }
+  }
 
   addEventListener("message", ({ source, data }) => {
     if (data?.type === requestMessage) {
@@ -24,12 +62,21 @@ token => {
       sheet.replaceSync(`
         video {
           object-view-box: inset(${top}% ${right}% ${bottom}% ${left}%) !important;
-          object-fit: ${stretch ? "fill" : "contain"} !important;
+          object-fit: fill !important;
           object-position: center !important;
+          ${stretch ? "" : "scale: var(--molo-crop-scale, 1) !important; transform-origin: center !important;"}
         }
       `);
     }
     framing = data.framing;
+    if (framing && !framing.stretch) {
+      videoObserver.observe(document, { childList: true, subtree: true });
+      syncVideos();
+      for (const video of videos) fitVideo(video);
+    } else {
+      videoObserver.disconnect();
+      for (const video of videos) stopFitting(video);
+    }
     for (let index = 0; index < frames.length; index++) {
       frames[index].postMessage({ type: updateMessage, framing }, "*");
     }
