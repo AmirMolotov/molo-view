@@ -1,6 +1,7 @@
 token => {
   const updateMessage = "molo-view-video-framing";
   const requestMessage = "molo-view-video-framing-request";
+  const pauseMessage = "molo-view-pause-all";
   const sheet = new CSSStyleSheet();
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   let framing;
@@ -44,6 +45,11 @@ token => {
   }
 
   addEventListener("message", ({ source, data }) => {
+    if (data?.type === pauseMessage && source === parent) {
+      document.querySelectorAll("video, audio").forEach(media => media.pause());
+      for (let index = 0; index < frames.length; index++) frames[index].postMessage({ type: pauseMessage }, "*");
+      return;
+    }
     if (data?.type === requestMessage) {
       for (let index = 0; index < frames.length; index++) {
         if (frames[index] === source && framing !== undefined) source.postMessage({ type: updateMessage, framing }, "*");
@@ -95,7 +101,8 @@ token => {
     if (event.composedPath().some(node => node instanceof HTMLElement &&
         (node.isContentEditable || node.matches("input, textarea, select, [role=textbox]")))) return;
     const key = event.key.toLowerCase();
-    if (!["f", "v", "h", "m"].includes(key)) return;
+    if (!["f", "v", "h", "m", " "].includes(key)) return;
+    if (key === " " && event.composedPath().some(node => node instanceof Element && node.matches("button, [role=button]"))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     post(`{"token":"${token}","key":"${key}"}`);

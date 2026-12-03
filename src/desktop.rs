@@ -56,6 +56,7 @@ enum Command {
     Close {
         id: u32,
     },
+    PauseAll,
     Position {
         tiles: Vec<Placement>,
         dim: u8,
@@ -150,6 +151,7 @@ enum DesktopEvent {
     Loaded { id: u32 },
     ToggleHoverAudio,
     ToggleAudioMode,
+    PauseAll,
 }
 
 struct Site {
@@ -271,6 +273,7 @@ fn create_site(
                 'v' => DesktopEvent::Presentation(PresentationAction::VideosOnly),
                 'h' => DesktopEvent::ToggleHoverAudio,
                 'm' => DesktopEvent::ToggleAudioMode,
+                ' ' => DesktopEvent::PauseAll,
                 _ => return,
             };
             let _ = shortcut_events.send_event(event);
@@ -664,6 +667,14 @@ pub fn run(address: &str, layout: Vec<u8>) -> Result<(), Box<dyn Error>> {
             }
             Event::UserEvent(DesktopEvent::ToggleAudioMode) => {
                 notify(&app, "molo-toggle-audio-mode", None);
+            }
+            Event::UserEvent(DesktopEvent::Command(Command::PauseAll) | DesktopEvent::PauseAll) => {
+                notify(&app, "molo-pause-all", None);
+                for site in sites.values() {
+                    let _ = site.view.evaluate_script(
+                        "window.postMessage({type:'molo-view-pause-all'}, '*')",
+                    );
+                }
             }
             Event::UserEvent(DesktopEvent::Command(Command::Position {
                 tiles,

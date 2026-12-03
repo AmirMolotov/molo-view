@@ -880,6 +880,11 @@ function nativePlayer(tile, source, autoPlay) {
   const play = () => video.play().catch(error => {
     if (error.name === "NotAllowedError" && video.isConnected) message(tile, "Press Play to start this video.");
   });
+  const seek = seconds => {
+    if (video.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      video.currentTime = Math.min(video.duration, Math.max(0, video.currentTime + seconds));
+    }
+  };
   video.addEventListener("play", () => {
     if (!video.isConnected) return;
     tile.playing = true;
@@ -899,22 +904,21 @@ function nativePlayer(tile, source, autoPlay) {
     if (video.isConnected) fail(tile, "This video could not play. Try an MP4 or WebM file or another link.");
   });
   video.addEventListener("click", () => {
-    if (!hoverAudioOnly) video.paused ? play() : video.pause();
+    if (source.kind === "file") seek(5);
+    else if (!hoverAudioOnly) video.paused ? play() : video.pause();
   });
   if (source.kind === "file") {
     video.addEventListener("contextmenu", event => {
       if (event.button !== 2) return;
       event.preventDefault();
-      if (video.readyState >= HTMLMediaElement.HAVE_METADATA) {
-        video.currentTime = Math.max(0, video.currentTime - 5);
-      }
+      seek(-5);
     });
   }
   tile.picture.append(video);
   tile.video = video;
   tile.player = {
     play, pause: () => video.pause(), mute: muted => { video.muted = muted; },
-    seek: () => { if (Number.isFinite(video.duration)) video.currentTime = Math.min(video.currentTime + 10, video.duration); },
+    seek: () => { if (Number.isFinite(video.duration)) seek(10); },
     destroy: () => {
       video.remove();
       video.pause();
@@ -1120,9 +1124,12 @@ $("#layout-form").onsubmit = async event => {
   }
 };
 playAll.onclick = () => {
-  const action = tiles.some(tile => tile.playing) ? "pause" : "play";
-  tiles.forEach(tile => { if (!tile.failed) tile.player?.[action](); });
+  if (tiles.some(tile => tile.playing)) native({ type: "pause_all" });
+  else tiles.forEach(tile => { if (!tile.failed) tile.player?.play(); });
 };
+addEventListener("molo-pause-all", () => {
+  tiles.forEach(tile => tile.player?.pause());
+});
 $("#source-form").onsubmit = event => {
   event.preventDefault();
   try {
@@ -1254,6 +1261,12 @@ addEventListener("keydown", event => {
   }
   if (event.composedPath().some(node => node instanceof HTMLElement &&
       (node.isContentEditable || node.matches("input, textarea, select, [role=textbox]")))) return;
+  if (event.key === " ") {
+    if (event.target !== playAll && event.target instanceof Element && event.target.closest("button, [role=button]")) return;
+    event.preventDefault();
+    native({ type: "pause_all" });
+    return;
+  }
   const key = event.key.toLowerCase();
   if (!["f", "v", "h", "m"].includes(key)) return;
   event.preventDefault();
