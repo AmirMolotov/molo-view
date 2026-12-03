@@ -1,0 +1,11 @@
+pub fn split(percent) {
+    if percent < 45 { 45 }
+    else if percent > 78 { 78 }
+    else { percent }
+}
+
+pub fn columns(tile_count) {
+    if tile_count <= 1 { 1 }
+    else if tile_count <= 4 { 2 }
+    else { 3 }
+}
