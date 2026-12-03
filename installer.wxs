@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- WiX v4: wix build installer.wxs -arch x64 -b . -d ProductVersion=0.1.0 -o <build-dir>/MoloView-x64.msi -->
+  <Package Name="Molo View"
+           Manufacturer="AmirMolotov"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="D231F5BF-BE85-44A9-AED7-F8B30A2FDA7C"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Molo View is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="MoloViewIcon" SourceFile="src/molo-view.ico" />
+    <Property Id="ARPPRODUCTICON" Value="MoloViewIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/AmirMolotov/molo-view" />
+
+    <Property Id="WEBVIEW2MACHINE">
+      <RegistrySearch Id="MachineWebView2" Root="HKLM"
+                      Key="Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+                      Name="pv" Type="raw" Bitness="always32" />
+    </Property>
+    <Property Id="WEBVIEW2USER">
+      <RegistrySearch Id="UserWebView2" Root="HKCU"
+                      Key="Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+                      Name="pv" Type="raw" Bitness="always32" />
+    </Property>
+    <Launch Condition='Installed OR (WEBVIEW2MACHINE AND WEBVIEW2MACHINE &lt;&gt; "0.0.0.0") OR (WEBVIEW2USER AND WEBVIEW2USER &lt;&gt; "0.0.0.0")'
+            Message="Molo View requires the Microsoft Edge WebView2 Runtime. Download it from https://developer.microsoft.com/microsoft-edge/webview2/ and run this installer again." />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Molo View">
+          <Component Id="MoloViewApplication" Guid="339103A4-6510-4036-992D-E745B046DE8D">
+            <File Id="MoloViewExe" Source="MoloView.exe" />
+            <Shortcut Id="MoloViewStartMenu" Directory="ProgramMenuFolder" Name="Molo View"
+                      Target="[#MoloViewExe]" WorkingDirectory="INSTALLFOLDER"
+                      Icon="MoloViewIcon" />
+            <RemoveFolder Id="RemoveAppFolder" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\Molo View\Installer"
+                           Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="MoloView" Title="Molo View" Level="1">
+      <ComponentRef Id="MoloViewApplication" />
+    </Feature>
+  </Package>
+</Wix>
