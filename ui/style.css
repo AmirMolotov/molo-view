@@ -17,6 +17,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 body { margin: 0; min-width: 290px; }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
@@ -41,7 +42,7 @@ main { display: flex; flex-direction: column; height: calc(100dvh - 63px); }
 h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; letter-spacing: -.04em; }
 #tile-count { color: var(--muted); margin-top: 8px; font-size: 13px; }
 .toolbar, .button { display: flex; align-items: center; }
-.toolbar { gap: 9px; }
+.toolbar { gap: 9px; flex-wrap: wrap; justify-content: end; }
 .button {
   display: inline-flex;
   justify-content: center;
@@ -60,6 +61,7 @@ h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; let
 .button:active:not(:disabled), .empty-add:active { transform: scale(.97); }
 .button svg, .status-bar svg, .audio-indicator svg { width: 16px; height: 16px; flex: none; }
 .button.quiet { color: var(--muted); }
+.toolbar .button[aria-pressed="true"] { color: var(--accent); background: #2b3223; }
 .button.primary { color: var(--ink); background: var(--accent); border-color: var(--accent); }
 .button.outlined { border-color: var(--line); }
 .button.icon { padding: 0; width: 29px; height: 32px; min-height: 32px; flex: none; }
@@ -86,8 +88,31 @@ h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; let
   background: var(--panel);
 }
 .tile.is-moving { opacity: .58; }
-.tile.is-drop-target { outline: 2px solid var(--accent); outline-offset: -2px; z-index: 1; }
+.tile.is-drop-target { outline: 3px solid var(--accent); outline-offset: -3px; z-index: 1; }
+.tile.is-drop-target .tile-bar { background: #313b24; }
 .screen { position: relative; flex: 1; min-height: 0; background: var(--screen); }
+.website-slot { display: none; position: absolute; inset: 0; align-items: center; justify-content: center; padding: 12px; background: var(--screen); overflow-wrap: anywhere; }
+.is-reordering .tile.is-website .website-slot { display: flex; }
+.drag-preview {
+  position: fixed;
+  z-index: 5;
+  inset: 0 auto auto 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(242px, calc(100vw - 16px));
+  min-height: 54px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 6px 16px rgb(0 0 0 / 32%);
+  pointer-events: none;
+}
+.drag-preview > span { display: flex; color: var(--accent); }
+.drag-preview svg { width: 16px; height: 16px; }
+.drag-preview > div { min-width: 0; }
+.drag-preview strong, .drag-preview div > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drag-preview div > span { font-size: 12px; color: var(--muted); }
 .picture, .picture video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .picture { transition: opacity 145ms ease; }
 .picture video { object-fit: contain; }
@@ -151,6 +176,8 @@ dialog::backdrop { background: rgb(8 9 7 / 72%); }
 .setting input { width: 100%; margin: 12px 0 4px; }
 .setting output { color: var(--accent); font-variant-numeric: tabular-nums; }
 .audio-setting { display: grid; gap: 5px; }
+.audio-setting .hover-audio-only { margin-top: 6px; }
+.audio-setting .hover-audio-only input { width: auto; margin: 0; }
 .audio-setting select, .grid-fields input {
   min-width: 0;
   min-height: 38px;
@@ -181,6 +208,7 @@ dialog::backdrop { background: rgb(8 9 7 / 72%); }
 @media (max-width: 740px) {
   .app-bar, .workspace-heading, .status-bar { padding-inline: 17px; }
   .workspace-heading { align-items: start; flex-direction: column; padding-top: 20px; }
+  .toolbar { justify-content: start; }
   .wall { min-height: var(--wall-min, 440px); }
 }
 @media (max-width: 520px) {
@@ -193,6 +221,15 @@ dialog::backdrop { background: rgb(8 9 7 / 72%); }
 @media (max-width: 340px) {
   .app-actions svg { display: none; }
 }
+.videos-only { overflow: hidden; background: #000; }
+.videos-only main { height: 100dvh; }
+.videos-only .app-bar, .videos-only .workspace-heading, .videos-only .status-bar,
+.videos-only .tile-bar, .videos-only .empty, .videos-only .tile-message, .videos-only .audio-indicator {
+  display: none;
+}
+.videos-only .wall-scroll { flex-basis: 0; overflow: hidden; }
+.videos-only .wall { min-width: 0; min-height: 0; }
+.videos-only .screen { background: #000; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; }
 }

@@ -23,6 +23,8 @@
         <p id="tile-count"></p>
       </div>
       <div class="toolbar">
+        <button class="button quiet" id="fullscreen" data-icon="fullscreen" aria-keyshortcuts="F11" aria-pressed="false" title="Toggle fullscreen (F11)">Fullscreen</button>
+        <button class="button quiet" id="videos-only" data-icon="videos" aria-pressed="false" title="Hide the title bar and controls. Press Esc to bring them back.">Videos only</button>
         <button class="button quiet" id="play-all" data-icon="play">Play all</button>
         <button class="button outlined" id="grid-setup" data-icon="grid">Grid setup</button>
         <button class="button primary" id="add-tile" data-icon="plus">Add tile</button>
@@ -36,6 +38,12 @@
       <span id="opacity-status"></span>
     </footer>
   </main>
+
+  <div class="drag-preview" id="drag-preview" hidden aria-hidden="true">
+    <span data-icon="drag"></span>
+    <div><strong id="drag-title"></strong><span id="drag-destination"></span></div>
+  </div>
+  <p class="visually-hidden" id="drag-announcement" role="status"></p>
 
   <dialog id="grid-dialog" aria-labelledby="grid-title">
     <div class="dialog-header"><h2 id="grid-title">Grid setup</h2><button class="button icon quiet close-dialog" data-icon="close" aria-label="Close"></button></div>
@@ -101,11 +109,11 @@
     <div class="setting audio-setting">
       <label for="audio-mode">Pane audio</label>
       <select id="audio-mode">
-        <option value="hover">Hover for audio</option>
-        <option value="dim">Hover and dim other panes</option>
+        <option value="hover">Hovered pane</option>
         <option value="all">Audio on all panes</option>
       </select>
-      <p class="hint">Hovering changes sound without moving keyboard focus.</p>
+      <label class="check hover-audio-only"><input id="hover-audio-only" type="checkbox" aria-describedby="hover-audio-hint"> Hover changes audio only</label>
+      <p class="hint" id="hover-audio-hint">Keep keyboard focus and pane brightness in place.</p>
     </div>
     <div class="setting" id="opacity-setting">
       <div class="setting-label"><label for="opacity">Inactive tile opacity</label><output id="opacity-value" for="opacity"></output></div>
@@ -118,6 +126,7 @@
     <article class="tile">
       <div class="screen">
         <div class="picture"></div>
+        <span class="website-slot" aria-hidden="true"></span>
         <div class="empty">
           <button class="empty-add" data-icon="plus" aria-label="Choose a video source"></button>
           <strong>Add a source</strong>

@@ -8,4 +8,6 @@ Hover audio leaves keyboard focus in place. The viewer can also listen to all pa
 
 Website tiles show the site's own page and playback controls. Website fullscreen fills the tile's viewing area while the surrounding wall stays visible.
 
+App fullscreen uses the display for the whole wall. Videos only hides the Windows title bar and the wall controls. Escape restores the controls. While a pane is being moved, a preview follows the pointer and identifies the destination.
+
 The bundled sample footage comes from Pexels clips [1409899](https://www.pexels.com/video/1409899/), [19361557](https://www.pexels.com/video/19361557/), and [857195](https://www.pexels.com/video/857195/).

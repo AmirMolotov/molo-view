@@ -1,11 +1,13 @@
 use crate::web_url;
 use serde::Deserialize;
 use std::{
+    cell::Cell,
     collections::HashMap,
     error::Error,
     fmt::Write,
     path::PathBuf,
     ptr::null_mut,
+    rc::Rc,
     time::{Duration, Instant},
 };
 use tao::{
@@ -13,9 +15,15 @@ use tao::{
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
-    window::{Icon, Window, WindowBuilder},
+    window::{Fullscreen, Icon, Window, WindowBuilder},
 };
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler,
+    Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_8, COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+        COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    },
+};
 use windows_core::Interface;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
@@ -46,6 +54,24 @@ enum Command {
         local_audio: bool,
         audio_mode: AudioMode,
     },
+    Presentation {
+        action: PresentationAction,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PresentationAction {
+    Fullscreen,
+    VideosOnly,
+    ShowControls,
+    Sync,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Presentation {
+    fullscreen: bool,
+    videos_only: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -88,6 +114,7 @@ impl Bounds {
 
 enum DesktopEvent {
     Command(Command),
+    Presentation(PresentationAction),
     Navigate { id: u32, url: String },
     Loaded { id: u32 },
 }
@@ -208,6 +235,69 @@ fn notify(view: &WebView, name: &str, id: Option<u32>) {
     ));
 }
 
+fn presentation_shortcuts(
+    view: &WebView,
+    events: EventLoopProxy<DesktopEvent>,
+    presentation: Rc<Cell<Presentation>>,
+) -> windows_core::Result<()> {
+    const VK_ESCAPE: u32 = 0x1b;
+    const VK_F11: u32 = 0x7a;
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        let mut key = 0;
+        let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+        unsafe {
+            args.VirtualKey(&mut key)?;
+            args.KeyEventKind(&mut kind)?;
+            args.PhysicalKeyStatus(&mut status)?;
+        }
+        let action = match key {
+            VK_F11 => PresentationAction::Fullscreen,
+            VK_ESCAPE if presentation.get().videos_only => PresentationAction::ShowControls,
+            _ => return Ok(()),
+        };
+        unsafe { args.SetHandled(true)? };
+        if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && !status.WasKeyDown.as_bool() {
+            let _ = events.send_event(DesktopEvent::Presentation(action));
+        }
+        Ok(())
+    }));
+    unsafe {
+        view.controller()
+            .add_AcceleratorKeyPressed(&handler, &mut 0)
+    }
+}
+
+fn update_presentation(
+    state: &Cell<Presentation>,
+    window: &Window,
+    app: &WebView,
+    action: PresentationAction,
+) {
+    let previous = state.get();
+    let mut next = previous;
+    match action {
+        PresentationAction::Fullscreen => next.fullscreen = !next.fullscreen,
+        PresentationAction::VideosOnly => next.videos_only = !next.videos_only,
+        PresentationAction::ShowControls => next.videos_only = false,
+        PresentationAction::Sync => {}
+    }
+    state.set(next);
+    if next.fullscreen != previous.fullscreen {
+        window.set_fullscreen(next.fullscreen.then_some(Fullscreen::Borderless(None)));
+    }
+    if !next.fullscreen && (next.videos_only != previous.videos_only || previous.fullscreen) {
+        window.set_decorations(!next.videos_only);
+    }
+    let _ = app.evaluate_script(&format!(
+        "window.dispatchEvent(new CustomEvent('molo-presentation', {{detail:{{fullscreen:{}, videosOnly:{}}}}}))",
+        next.fullscreen, next.videos_only,
+    ));
+}
+
 pub fn workspace_route() -> Result<String, Box<dyn Error>> {
     let mut random = [0u8; 16];
     let status = unsafe {
@@ -277,6 +367,8 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
             }
         })
         .build(&window)?;
+    let presentation = Rc::new(Cell::new(Presentation::default()));
+    presentation_shortcuts(&app, events.clone(), presentation.clone())?;
 
     let mut sites: HashMap<u32, Site> = HashMap::new();
     let mut hovered = None;
@@ -297,6 +389,10 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
                 sites.clear();
                 *control = ControlFlow::Exit;
             }
+            Event::UserEvent(DesktopEvent::Command(Command::Presentation { action }))
+            | Event::UserEvent(DesktopEvent::Presentation(action)) => {
+                update_presentation(&presentation, &window, &app, action);
+            }
             Event::UserEvent(DesktopEvent::Command(Command::Open { id, url })) => {
                 if sites.len() < crate::MAX_TILES && outside_workspace(&url, &workspace) {
                     match create_site(
@@ -306,7 +402,11 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
                         workspace.clone(),
                         id,
                         &url,
-                    ) {
+                    )
+                    .and_then(|site| {
+                        presentation_shortcuts(&site.view, events.clone(), presentation.clone())?;
+                        Ok(site)
+                    }) {
                         Ok(site) => {
                             sites.insert(id, site);
                             *control = ControlFlow::WaitUntil(Instant::now());

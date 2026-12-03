@@ -8,6 +8,10 @@ const layoutName = $("#layout-name");
 const saveLayoutButton = $("#save-layout");
 const opacity = $("#opacity");
 const audioSetting = $("#audio-mode");
+const hoverAudioSetting = $("#hover-audio-only");
+const dragPreview = $("#drag-preview");
+const dragTitle = $("#drag-title");
+const dragDestination = $("#drag-destination");
 const gridDialog = $("#grid-dialog");
 const gridRows = $("#grid-rows");
 const gridColumns = $("#grid-columns");
@@ -25,6 +29,8 @@ const icons = {
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   layouts: '<rect x="7" y="7" width="13" height="13" rx="2"/><path d="M15 7V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1"/>',
   grid: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/>',
+  fullscreen: '<path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5"/>',
+  videos: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>',
   play: '<path d="m8 5 12 7-12 7z" fill="currentColor" stroke-linejoin="round"/>',
   pause: '<path d="M9 5v14m6-14v14" stroke-width="2.8"/>',
   seek: '<path d="M19 7a8 8 0 1 0 1 9M19 3v5h-5m-3 1 4 3-4 3z"/>',
@@ -58,6 +64,7 @@ try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
 const tiles = [];
 let dim = Math.min(100, Math.max(20, Number(saved.dim) || 78));
 let audioMode = ["hover", "dim", "all"].includes(saved.audioMode) ? saved.audioMode : "hover";
+let hoverAudioOnly = saved.hoverAudioOnly ?? (audioMode !== "dim");
 let customColumns = null;
 let audible = null;
 let editing = null;
@@ -65,6 +72,7 @@ let nextSiteId = 0;
 let sitePlacementFrame;
 let weights = {};
 let moving = false;
+let cancelMove;
 let layoutsDB;
 let savedLayouts = [];
 
@@ -79,7 +87,7 @@ function wallSnapshot(sourceForStorage) {
 }
 
 function save() {
-  const state = { ...wallSnapshot(source => source.kind === "file" ? null : source), dim, audioMode };
+  const state = { ...wallSnapshot(source => source.kind === "file" ? null : source), dim, audioMode, hoverAudioOnly };
   try { localStorage.setItem(storageKey, JSON.stringify(state)); } catch {}
 }
 
@@ -373,50 +381,99 @@ function moveTile(tile, target) {
   });
   applyLayout();
   save();
+  $("#drag-announcement").textContent = `${tile.title.textContent} moved to tile ${to + 1}.`;
 }
 
 function connectMove(tile) {
   let start;
   let target;
+  let cursor;
+  let scrollFrame;
   const handle = tile.move;
-  const tileAtPointer = event => {
-    const element = document.elementFromPoint(event.clientX, event.clientY)?.closest(".tile");
+  const tileAtPointer = ({ x, y }) => {
+    const element = document.elementFromPoint(x, y)?.closest(".tile");
     return tiles.find(item => item.element === element);
   };
+  const previewTarget = () => {
+    const next = tileAtPointer(cursor);
+    const slot = next && next !== tile ? next : null;
+    if (slot === target) return;
+    target?.element.classList.remove("is-drop-target");
+    target = slot;
+    target?.element.classList.add("is-drop-target");
+    dragDestination.textContent = target
+      ? target.source ? `Swap with ${target.title.textContent}` : `Drop into tile ${tiles.indexOf(target) + 1}`
+      : "Drag to another tile";
+  };
+  const scrollDuringDrag = () => {
+    scrollFrame = null;
+    if (!moving || !cursor) return;
+    const edgeSpeed = (value, size) => value < 44 ? -14 : value > size - 44 ? 14 : 0;
+    const bounds = wallScroll.getBoundingClientRect();
+    const left = wallScroll.scrollLeft;
+    const top = scrollY;
+    wallScroll.scrollLeft += edgeSpeed(cursor.x - bounds.left, wallScroll.clientWidth);
+    scrollBy(0, edgeSpeed(cursor.y, innerHeight));
+    if (left !== wallScroll.scrollLeft || top !== scrollY) {
+      previewTarget();
+      scrollFrame = requestAnimationFrame(scrollDuringDrag);
+    }
+  };
+  const finish = destination => {
+    if (!start) return;
+    const { id } = start;
+    start = null;
+    cancelMove = null;
+    if (scrollFrame) cancelAnimationFrame(scrollFrame);
+    scrollFrame = null;
+    cursor = null;
+    if (moving) {
+      moving = false;
+      target?.element.classList.remove("is-drop-target");
+      target = null;
+      dragPreview.hidden = true;
+      wall.classList.remove("is-reordering");
+      tile.element.classList.remove("is-moving");
+      if (destination) moveTile(tile, destination);
+      queueSitePlacement();
+    }
+    if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
+  };
   handle.onpointerdown = event => {
-    if (event.button !== 0 || start || moving) return;
-    start = { x: event.clientX, y: event.clientY };
+    if (event.button !== 0 || cancelMove) return;
     handle.setPointerCapture(event.pointerId);
+    start = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    cancelMove = () => finish(null);
   };
   handle.onpointermove = event => {
-    if (!start || !handle.hasPointerCapture(event.pointerId)) return;
+    if (start?.id !== event.pointerId) return;
     if (!moving && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) return;
     if (!moving) {
       moving = true;
+      dragTitle.textContent = tile.title.textContent;
+      dragDestination.textContent = "Drag to another tile";
+      dragPreview.hidden = false;
       wall.classList.add("is-reordering");
       tile.element.classList.add("is-moving");
       setAudio(null);
       positionSites();
     }
-    const next = tileAtPointer(event);
-    target?.element.classList.remove("is-drop-target");
-    target = next !== tile ? next : null;
-    target?.element.classList.add("is-drop-target");
+    cursor = { x: event.clientX, y: event.clientY };
+    const width = Math.min(242, innerWidth - 16);
+    const x = Math.max(8, cursor.x + 14 + width <= innerWidth ? cursor.x + 14 : cursor.x - width - 14);
+    const y = Math.max(8, cursor.y + 70 <= innerHeight ? cursor.y + 14 : cursor.y - 70);
+    dragPreview.style.transform = `translate(${x}px, ${y}px)`;
+    previewTarget();
+    if (!scrollFrame) scrollFrame = requestAnimationFrame(scrollDuringDrag);
   };
   handle.onpointerup = event => {
-    if (start && moving && handle.hasPointerCapture(event.pointerId)) moveTile(tile, tileAtPointer(event));
+    if (start?.id === event.pointerId) {
+      finish(moving ? tileAtPointer({ x: event.clientX, y: event.clientY }) : null);
+    }
   };
-  handle.onlostpointercapture = () => {
-    start = null;
-    if (!moving) return;
-    moving = false;
-    target?.element.classList.remove("is-drop-target");
-    target = null;
-    wall.classList.remove("is-reordering");
-    tile.element.classList.remove("is-moving");
-    queueSitePlacement();
-  };
+  handle.onlostpointercapture = event => { if (start?.id === event.pointerId) finish(null); };
   handle.onkeydown = event => {
+    if (cancelMove) return;
     const index = tiles.indexOf(tile);
     const { column, columns } = tile.grid;
     const positions = { ArrowLeft: column > 0 ? index - 1 : -1, ArrowRight: column < columns - 1 ? index + 1 : -1,
@@ -464,6 +521,8 @@ function updateGlobalPlayback() {
 
 function updateTile(tile) {
   tile.title.textContent = tile.source?.title || "Empty tile";
+  tile.element.classList.toggle("is-website", tile.source?.kind === "site");
+  tile.websiteSlot.textContent = tile.source?.kind === "site" ? tile.title.textContent : "";
   tile.empty.hidden = !!tile.source;
   const kind = { demo: "Sample video", file: "Local file", direct: "Direct video", site: "Website · use its own controls" }[tile.source?.kind] || "No source";
   tile.play.hidden = tile.seek.hidden = tile.source?.kind === "site";
@@ -509,6 +568,7 @@ function addTile(source = null, queue = []) {
   applyIcons(element);
   const tile = {
     element, source: null, queue, revision: 0, screen: $(".screen", element),
+    websiteSlot: $(".website-slot", element),
     title: $("h2", element), detail: $(".tile-info p", element),
     picture: $(".picture", element), empty: $(".empty", element),
     message: $(".tile-message", element), messageText: $(".tile-message [role=status]", element),
@@ -777,15 +837,46 @@ document.querySelectorAll(".close-dialog").forEach(button => {
 });
 opacity.oninput = () => { setDim(Number(opacity.value)); save(); };
 function updateAudioSetting() {
-  audioSetting.value = audioMode;
+  audioSetting.value = audioMode === "all" ? "all" : "hover";
+  hoverAudioSetting.checked = hoverAudioOnly;
+  hoverAudioSetting.disabled = audioMode === "all";
   $("#opacity-setting").hidden = $("#opacity-status").hidden = audioMode !== "dim";
   setAudio(null);
 }
 audioSetting.onchange = () => {
-  audioMode = audioSetting.value;
+  audioMode = audioSetting.value === "all" ? "all" : hoverAudioOnly ? "hover" : "dim";
   updateAudioSetting();
   save();
 };
+hoverAudioSetting.onchange = () => {
+  hoverAudioOnly = hoverAudioSetting.checked;
+  audioMode = hoverAudioOnly ? "hover" : "dim";
+  updateAudioSetting();
+  save();
+};
+const presentation = action => native({ type: "presentation", action });
+$("#fullscreen").onclick = () => presentation("fullscreen");
+$("#videos-only").onclick = () => presentation("videos_only");
+addEventListener("molo-presentation", ({ detail }) => {
+  if (detail.videosOnly) cancelMove?.();
+  document.body.classList.toggle("videos-only", detail.videosOnly);
+  $("#fullscreen").setAttribute("aria-pressed", detail.fullscreen);
+  $("#videos-only").setAttribute("aria-pressed", detail.videosOnly);
+  queueSitePlacement();
+});
+addEventListener("keydown", event => {
+  if (event.repeat) return;
+  if (event.key === "F11") {
+    event.preventDefault();
+    presentation("fullscreen");
+  } else if (event.key === "Escape" && cancelMove) {
+    event.preventDefault();
+    cancelMove();
+  } else if (event.key === "Escape" && document.body.classList.contains("videos-only")) {
+    event.preventDefault();
+    presentation("show_controls");
+  }
+});
 singleColumn.addEventListener("change", applyLayout);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) setAudio(null);
@@ -814,3 +905,4 @@ applyIcons(document);
 setDim(dim);
 updateAudioSetting();
 restoreWall(saved);
+presentation("sync");
