@@ -24,7 +24,8 @@
       </div>
       <div class="toolbar">
         <button class="button quiet" id="fullscreen" data-icon="fullscreen" aria-keyshortcuts="F11" aria-pressed="false" title="Toggle fullscreen (F11)">Fullscreen</button>
-        <button class="button quiet" id="videos-only" data-icon="videos" aria-pressed="false" title="Hide the title bar and controls. Press Esc to bring them back.">Videos only</button>
+        <button class="button quiet" id="videos-only" data-icon="videos" aria-keyshortcuts="F10" aria-pressed="false" title="Toggle the title bar and controls (F10)">Videos only</button>
+        <label class="check hover-audio-only" title="Hover to listen. Turn off to use the website player."><input id="hover-audio-only" type="checkbox"> Hover audio only</label>
         <button class="button quiet" id="play-all" data-icon="play">Play all</button>
         <button class="button outlined" id="grid-setup" data-icon="grid">Grid setup</button>
         <button class="button primary" id="add-tile" data-icon="plus">Add tile</button>
@@ -100,7 +101,6 @@
     </div>
     <div class="dialog-footer">
       <label class="check"><input id="queue-mode" type="checkbox"> Queue after current video</label>
-      <button class="button quiet" id="remove-tile" data-icon="trash" type="button">Remove tile</button>
     </div>
   </dialog>
 
@@ -112,8 +112,6 @@
         <option value="hover">Hovered pane</option>
         <option value="all">Audio on all panes</option>
       </select>
-      <label class="check hover-audio-only"><input id="hover-audio-only" type="checkbox" aria-describedby="hover-audio-hint"> Hover changes audio only</label>
-      <p class="hint" id="hover-audio-hint">Keep keyboard focus and pane brightness in place.</p>
     </div>
     <div class="setting" id="opacity-setting">
       <div class="setting-label"><label for="opacity">Inactive tile opacity</label><output id="opacity-value" for="opacity"></output></div>
@@ -145,6 +143,7 @@
           <button class="button icon quiet source" aria-label="Change source" title="Change source" data-icon="more"></button>
           <button class="button icon quiet move" aria-label="Move tile" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown" title="Drag to move tile" data-icon="drag"></button>
           <button class="button icon quiet resize" aria-label="Resize tile" title="Drag to resize tile" data-icon="resize"></button>
+          <button class="button icon quiet close-tile" aria-label="Close tile" title="Close tile" data-icon="close"></button>
         </div>
       </div>
     </article>

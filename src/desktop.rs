@@ -1,7 +1,7 @@
 use crate::web_url;
 use serde::Deserialize;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     error::Error,
     fmt::Write,
@@ -14,14 +14,16 @@ use tao::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows},
+    platform::windows::{
+        EventLoopBuilderExtWindows, IconExtWindows, WindowBuilderExtWindows, WindowExtWindows,
+    },
     window::{Fullscreen, Icon, Window, WindowBuilder},
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler,
     Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_8, COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-        COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
     },
 };
 use windows_core::Interface;
@@ -29,9 +31,12 @@ use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     Graphics::Gdi::ScreenToClient,
     Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
+    UI::Input::KeyboardAndMouse::{
+        EnableWindow, RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_ESCAPE, VK_F10, VK_F11,
+    },
     UI::WindowsAndMessaging::{
-        GetCursorPos, GetForegroundWindow, MessageBoxW, ShowWindow, MB_ICONERROR, SW_HIDE,
-        SW_SHOWNOACTIVATE,
+        GetCursorPos, GetForegroundWindow, MessageBoxW, ShowWindow, MB_ICONERROR, MSG, SW_HIDE,
+        SW_SHOWNOACTIVATE, WM_HOTKEY,
     },
 };
 use wry::{
@@ -53,6 +58,7 @@ enum Command {
         dim: u8,
         local_audio: bool,
         audio_mode: AudioMode,
+        audio_only: bool,
     },
     Presentation {
         action: PresentationAction,
@@ -64,7 +70,7 @@ enum Command {
 enum PresentationAction {
     Fullscreen,
     VideosOnly,
-    ShowControls,
+    Hide,
     Sync,
 }
 
@@ -72,7 +78,10 @@ enum PresentationAction {
 struct Presentation {
     fullscreen: bool,
     videos_only: bool,
+    hidden: bool,
 }
+
+const SHOW_HOTKEY: i32 = 1;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -115,6 +124,7 @@ impl Bounds {
 enum DesktopEvent {
     Command(Command),
     Presentation(PresentationAction),
+    ShowWindow,
     Navigate { id: u32, url: String },
     Loaded { id: u32 },
 }
@@ -123,12 +133,22 @@ struct Site {
     view: WebView,
     audio: ICoreWebView2_8,
     muted: bool,
+    input_enabled: bool,
     bounds: Option<Bounds>,
     hover: Option<Bounds>,
     brightness: Option<u8>,
 }
 
 impl Site {
+    fn set_input(&mut self, enabled: bool) {
+        if self.input_enabled != enabled {
+            unsafe {
+                EnableWindow(self.view.hwnd().0.cast(), enabled.into());
+            }
+            self.input_enabled = enabled;
+        }
+    }
+
     fn position(&mut self, bounds: Option<Bounds>) {
         if self.bounds == bounds {
             return;
@@ -211,6 +231,7 @@ fn create_site(
         view,
         audio,
         muted: true,
+        input_enabled: true,
         bounds: None,
         hover: None,
         brightness: None,
@@ -238,10 +259,7 @@ fn notify(view: &WebView, name: &str, id: Option<u32>) {
 fn presentation_shortcuts(
     view: &WebView,
     events: EventLoopProxy<DesktopEvent>,
-    presentation: Rc<Cell<Presentation>>,
 ) -> windows_core::Result<()> {
-    const VK_ESCAPE: u32 = 0x1b;
-    const VK_F11: u32 = 0x7a;
     let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else {
             return Ok(());
@@ -254,13 +272,18 @@ fn presentation_shortcuts(
             args.KeyEventKind(&mut kind)?;
             args.PhysicalKeyStatus(&mut status)?;
         }
-        let action = match key {
+        let action = match key as u16 {
             VK_F11 => PresentationAction::Fullscreen,
-            VK_ESCAPE if presentation.get().videos_only => PresentationAction::ShowControls,
+            VK_F10 => PresentationAction::VideosOnly,
+            VK_ESCAPE => PresentationAction::Hide,
             _ => return Ok(()),
         };
         unsafe { args.SetHandled(true)? };
-        if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && !status.WasKeyDown.as_bool() {
+        if matches!(
+            kind,
+            COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+        ) && !status.WasKeyDown.as_bool()
+        {
             let _ = events.send_event(DesktopEvent::Presentation(action));
         }
         Ok(())
@@ -282,7 +305,7 @@ fn update_presentation(
     match action {
         PresentationAction::Fullscreen => next.fullscreen = !next.fullscreen,
         PresentationAction::VideosOnly => next.videos_only = !next.videos_only,
-        PresentationAction::ShowControls => next.videos_only = false,
+        PresentationAction::Hide => return,
         PresentationAction::Sync => {}
     }
     state.set(next);
@@ -292,9 +315,13 @@ fn update_presentation(
     if !next.fullscreen && (next.videos_only != previous.videos_only || previous.fullscreen) {
         window.set_decorations(!next.videos_only);
     }
+    publish_presentation(app, next);
+}
+
+fn publish_presentation(app: &WebView, state: Presentation) {
     let _ = app.evaluate_script(&format!(
-        "window.dispatchEvent(new CustomEvent('molo-presentation', {{detail:{{fullscreen:{}, videosOnly:{}}}}}))",
-        next.fullscreen, next.videos_only,
+        "window.dispatchEvent(new CustomEvent('molo-presentation', {{detail:{{fullscreen:{}, videosOnly:{}, hidden:{}}}}}))",
+        state.fullscreen, state.videos_only, state.hidden,
     ));
 }
 
@@ -341,8 +368,25 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
         PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?)
             .join("Molo View");
     let mut context = WebContext::new(Some(profile.join("Workspace")));
-    let event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event().build();
+    let shortcut_events = Rc::new(RefCell::new(None::<EventLoopProxy<DesktopEvent>>));
+    let hook = shortcut_events.clone();
+    let mut event_loop = EventLoopBuilder::<DesktopEvent>::with_user_event();
+    event_loop.with_msg_hook(move |message| {
+        let message = unsafe { &*message.cast::<MSG>() };
+        if message.message == WM_HOTKEY
+            && message.wParam == SHOW_HOTKEY as usize
+            && (message.lParam as usize >> 16) == usize::from(VK_ESCAPE)
+        {
+            if let Some(events) = hook.borrow().as_ref() {
+                let _ = events.send_event(DesktopEvent::ShowWindow);
+            }
+            return true;
+        }
+        false
+    });
+    let event_loop = event_loop.build();
     let events = event_loop.create_proxy();
+    shortcut_events.replace(Some(events.clone()));
     let icon = Icon::from_resource(1, None).ok();
     let window = WindowBuilder::new()
         .with_title("Molo View")
@@ -367,16 +411,20 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
             }
         })
         .build(&window)?;
-    let presentation = Rc::new(Cell::new(Presentation::default()));
-    presentation_shortcuts(&app, events.clone(), presentation.clone())?;
+    let main_audio: ICoreWebView2_8 = app.webview().cast()?;
+    let presentation = Cell::new(Presentation::default());
+    presentation_shortcuts(&app, events.clone())?;
 
     let mut sites: HashMap<u32, Site> = HashMap::new();
     let mut hovered = None;
     let mut inactive_opacity = 100;
     let mut local_audio_active = false;
     let mut audio_mode = AudioMode::Hover;
+    let mut audio_only = true;
+    let mut restore_audio = false;
     event_loop.run(move |event, _, control| {
-        *control = if sites.is_empty() {
+        let hwnd = window.hwnd() as HWND;
+        *control = if sites.is_empty() || presentation.get().hidden {
             ControlFlow::Wait
         } else {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(30))
@@ -386,15 +434,54 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if presentation.get().hidden {
+                    unsafe { UnregisterHotKey(hwnd, SHOW_HOTKEY); }
+                }
                 sites.clear();
                 *control = ControlFlow::Exit;
             }
             Event::UserEvent(DesktopEvent::Command(Command::Presentation { action }))
             | Event::UserEvent(DesktopEvent::Presentation(action)) => {
-                update_presentation(&presentation, &window, &app, action);
+                if matches!(action, PresentationAction::Hide) {
+                    let mut state = presentation.get();
+                    if !state.hidden {
+                        if unsafe { RegisterHotKey(hwnd, SHOW_HOTKEY, MOD_NOREPEAT, VK_ESCAPE.into()) } == 0 {
+                            show_error("Escape is already reserved by another app. Molo View will stay visible.");
+                            return;
+                        }
+                        state.hidden = true;
+                        presentation.set(state);
+                        let _ = unsafe { main_audio.SetIsMuted(true) };
+                        hovered = None;
+                        local_audio_active = false;
+                        for site in sites.values_mut() {
+                            site.mute(true);
+                            site.hover = None;
+                            site.position(None);
+                        }
+                        publish_presentation(&app, state);
+                        window.set_visible(false);
+                        *control = ControlFlow::Wait;
+                    }
+                } else {
+                    update_presentation(&presentation, &window, &app, action);
+                }
+            }
+            Event::UserEvent(DesktopEvent::ShowWindow) => {
+                let mut state = presentation.get();
+                if state.hidden {
+                    unsafe { UnregisterHotKey(hwnd, SHOW_HOTKEY); }
+                    state.hidden = false;
+                    presentation.set(state);
+                    // Show the window in response to the OS hotkey so Windows permits activation.
+                    window.set_visible(true);
+                    window.set_focus();
+                    restore_audio = true;
+                    publish_presentation(&app, state);
+                }
             }
             Event::UserEvent(DesktopEvent::Command(Command::Open { id, url })) => {
-                if sites.len() < crate::MAX_TILES && outside_workspace(&url, &workspace) {
+                if outside_workspace(&url, &workspace) {
                     match create_site(
                         &window,
                         &mut context,
@@ -404,10 +491,11 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
                         &url,
                     )
                     .and_then(|site| {
-                        presentation_shortcuts(&site.view, events.clone(), presentation.clone())?;
+                        presentation_shortcuts(&site.view, events.clone())?;
                         Ok(site)
                     }) {
-                        Ok(site) => {
+                        Ok(mut site) => {
+                            site.set_input(!audio_only);
                             sites.insert(id, site);
                             *control = ControlFlow::WaitUntil(Instant::now());
                         }
@@ -425,12 +513,20 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
                 dim,
                 local_audio,
                 audio_mode: mode,
+                audio_only: passive,
             })) => {
                 inactive_opacity = dim.clamp(20, 100);
                 local_audio_active = local_audio;
                 audio_mode = mode;
+                audio_only = passive;
+                if restore_audio && !presentation.get().hidden {
+                    let _ = unsafe { main_audio.SetIsMuted(false) };
+                    restore_audio = false;
+                }
                 for (&id, site) in &mut sites {
-                    let placement = tiles.iter().find(|tile| tile.id == id);
+                    let placement = (!presentation.get().hidden)
+                        .then(|| tiles.iter().find(|tile| tile.id == id)).flatten();
+                    site.set_input(!audio_only);
                     site.position(placement.map(|tile| tile.bounds));
                     site.hover = placement.map(|tile| tile.hover);
                 }
@@ -447,7 +543,7 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
             }
             _ => {}
         }
-        if sites.is_empty() && hovered.is_none() {
+        if presentation.get().hidden || (sites.is_empty() && hovered.is_none()) {
             return;
         }
         let next = pointer(&window).and_then(|point| {

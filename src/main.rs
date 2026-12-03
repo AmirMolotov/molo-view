@@ -14,14 +14,12 @@ use url::Url;
 #[cfg(windows)]
 mod desktop;
 
-const MAX_TILES: usize = 9;
 const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; media-src 'self' blob: https: http:; frame-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
     columns: Vec<i64>,
-    max_tiles: usize,
 }
 
 fn layout() -> Result<Layout, Box<dyn Error>> {
@@ -34,10 +32,10 @@ fn layout() -> Result<Layout, Box<dyn Error>> {
         Ok(rune::from_value(vm.call([name], (input,))?)?)
     };
     Ok(Layout {
-        columns: (0..=MAX_TILES)
+        // The final entry applies once the automatic layout reaches three columns.
+        columns: (0..=5)
             .map(|count| call("columns", count as i64))
             .collect::<Result<_, _>>()?,
-        max_tiles: MAX_TILES,
     })
 }
 
@@ -190,7 +188,11 @@ mod tests {
     fn rune_sets_grid_limits() {
         let result = layout().unwrap();
         assert_eq!(
-            (result.columns[1], result.columns[4], result.columns[9]),
+            (
+                result.columns[1],
+                result.columns[4],
+                *result.columns.last().unwrap()
+            ),
             (1, 2, 3)
         );
     }

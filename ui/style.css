@@ -139,7 +139,7 @@ h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; let
 .tile-info h2, .tile-info p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile-info h2 { font-size: 13px; font-weight: 620; }
 .tile-info p { font-size: 11px; color: var(--muted); }
-.tile-controls { display: flex; align-items: center; gap: 1px; }
+.tile-controls { display: flex; align-items: center; flex-wrap: wrap; max-width: 100%; gap: 1px; }
 .button.resize { cursor: nwse-resize; touch-action: none; color: var(--accent); }
 .button.move { cursor: grab; touch-action: none; }
 .is-reordering .button.move { cursor: grabbing; }
@@ -176,8 +176,7 @@ dialog::backdrop { background: rgb(8 9 7 / 72%); }
 .setting input { width: 100%; margin: 12px 0 4px; }
 .setting output { color: var(--accent); font-variant-numeric: tabular-nums; }
 .audio-setting { display: grid; gap: 5px; }
-.audio-setting .hover-audio-only { margin-top: 6px; }
-.audio-setting .hover-audio-only input { width: auto; margin: 0; }
+.toolbar .hover-audio-only { min-height: 38px; padding: 0 7px; color: var(--muted); white-space: nowrap; cursor: pointer; }
 .audio-setting select, .grid-fields input {
   min-width: 0;
   min-height: 38px;
@@ -190,8 +189,8 @@ dialog::backdrop { background: rgb(8 9 7 / 72%); }
 #opacity-setting { margin-top: 16px; }
 .grid-editor { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
 .grid-fields { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 9px; }
-.grid-preview { display: grid; gap: 1px; min-height: 84px; padding: 1px; background: #677453; }
-.grid-preview span { background: #363e29; }
+.grid-preview { min-height: 84px; border: 1px solid #677453; background-color: #363e29; background-image: linear-gradient(to right, transparent calc(100% - 1px), #677453 0), linear-gradient(to bottom, transparent calc(100% - 1px), #677453 0); background-size: var(--preview-columns, 100%) var(--preview-rows, 100%); }
+.grid-preview.is-invalid { background-image: none; }
 #grid-status { min-height: 18px; margin-top: 12px; }
 .layout-sources { margin-top: 11px; }
 .layout-library { border-top: 1px solid var(--line); margin-top: 17px; padding-top: 13px; }
