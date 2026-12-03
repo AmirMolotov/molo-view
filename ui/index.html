@@ -28,7 +28,11 @@
         <label class="check hover-audio-only" title="Hover to listen (H). Turn off to use the website player."><input id="hover-audio-only" type="checkbox" aria-keyshortcuts="H"> Hover audio only</label>
         <button class="button quiet" id="play-all" data-icon="play">Play all</button>
         <button class="button outlined" id="grid-setup" data-icon="grid">Grid setup</button>
-        <button class="button primary" id="add-tile" data-icon="plus">Add tile</button>
+        <button class="button primary" id="add-tile" data-icon="plus" popovertarget="add-tile-options">Add tile</button>
+        <div id="add-tile-options" popover role="group" aria-label="Choose which way to add tiles">
+          <button class="button" id="add-tiles-below" type="button" data-icon="row" autofocus>Add row below <span class="axis-count"></span></button>
+          <button class="button" id="add-tiles-right" type="button" data-icon="column">Add column to right <span class="axis-count"></span></button>
+        </div>
       </div>
     </section>
     <div class="wall-area" id="wall-area">

@@ -65,6 +65,25 @@ h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; let
 .button.primary { color: var(--ink); background: var(--accent); border-color: var(--accent); }
 .button.outlined { border-color: var(--line); }
 .button.icon { padding: 0; width: 29px; height: 32px; min-height: 32px; flex: none; }
+#add-tile { anchor-name: --add-tile-button; }
+#add-tile-options {
+  --options-width: 232px;
+  position-anchor: --add-tile-button;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  left: clamp(8px, calc(anchor(right) - var(--options-width)), calc(100% - var(--options-width) - 8px));
+  bottom: calc(anchor(top) + 6px);
+  margin: 0;
+  padding: 4px;
+  width: var(--options-width);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+#add-tile-options .button { justify-content: start; width: 100%; padding-inline: 8px; }
+#add-tile-options .button:focus-visible { outline-offset: -2px; }
+.axis-count { margin-inline-start: auto; color: var(--muted); font-size: 12px; }
 @media (hover: hover) and (pointer: fine) {
   .button:not(:disabled):hover { background: #34382d; color: var(--text); }
   .button.primary:not(:disabled):hover, .empty-add:hover { color: var(--ink); background: #e2f0bd; }

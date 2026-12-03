@@ -20,6 +20,9 @@ const gridDialog = $("#grid-dialog");
 const gridRows = $("#grid-rows");
 const gridColumns = $("#grid-columns");
 const gridEmpty = $("#grid-empty");
+const addTileOptions = $("#add-tile-options");
+const addTilesBelow = $("#add-tiles-below");
+const addTilesRight = $("#add-tiles-right");
 const urlInput = $("#source-url");
 const filePicker = $("#file-picker");
 const queueMode = $("#queue-mode");
@@ -33,6 +36,8 @@ const icons = {
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   layouts: '<rect x="7" y="7" width="13" height="13" rx="2"/><path d="M15 7V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1"/>',
   grid: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/>',
+  row: '<rect x="4" y="4" width="16" height="7" rx="1.5"/><path d="M12 14v6m-3-3h6"/>',
+  column: '<rect x="4" y="4" width="7" height="16" rx="1.5"/><path d="M17 9v6m-3-3h6"/>',
   fullscreen: '<path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5"/>',
   videos: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>',
   play: '<path d="m8 5 12 7-12 7z" fill="currentColor" stroke-linejoin="round"/>',
@@ -280,8 +285,11 @@ function positionSites() {
   const size = document.documentElement;
   const clip = wallScroll.getBoundingClientRect();
   const placement = [];
+  const options = addTileOptions.matches(":popover-open") ? addTileOptions.getBoundingClientRect() : null;
   const physicalBounds = element => {
     const rect = element.getBoundingClientRect();
+    if (options && rect.left < options.right && rect.right > options.left &&
+        rect.top < options.bottom && rect.bottom > options.top) return null;
     const x = Math.round(Math.max(0, clip.left, rect.left) * scale);
     const y = Math.round(Math.max(0, rect.top) * scale);
     const width = Math.round(Math.min(size.clientWidth, clip.left + wallScroll.clientWidth, rect.right) * scale) - x;
@@ -317,10 +325,14 @@ function currentColumns() {
   return customColumns ?? (singleColumn.matches ? 1 : automaticColumns());
 }
 
+function currentRows(columns = currentColumns()) {
+  return Math.ceil(tiles.length / columns);
+}
+
 function applyLayout() {
   const narrow = !customColumns && singleColumn.matches;
   const columns = currentColumns();
-  const rows = Math.ceil(tiles.length / columns);
+  const rows = currentRows(columns);
   const rowKey = narrow ? "narrowRows" : "gridRows";
   wallArea.style.setProperty("--wall-min", `${Math.max(440, rows * 215)}px`);
   wall.style.setProperty("--wall-columns", columns);
@@ -386,7 +398,7 @@ function updateGridSetup() {
 
 $("#grid-setup").onclick = () => {
   gridColumns.value = currentColumns();
-  gridRows.value = Math.max(1, Math.ceil(tiles.length / Number(gridColumns.value)));
+  gridRows.value = Math.max(1, currentRows());
   gridEmpty.checked = false;
   updateGridSetup();
   gridDialog.showModal();
@@ -403,9 +415,17 @@ $("#grid-form").onsubmit = event => {
   event.preventDefault();
   const { rows, columns, count, valid, occupied } = gridRequest();
   if (!valid || (occupied && !gridEmpty.checked)) return;
+  gridDialog.close();
+  applyGrid(rows, columns, gridEmpty.checked);
+};
+
+function applyGrid(rows, columns, empty = false, keepSizes = false) {
+  const count = rows * columns;
   const oldColumns = currentColumns();
-  const expands = !gridEmpty.checked && columns > oldColumns && rows >= Math.ceil(tiles.length / oldColumns);
-  if (gridEmpty.checked) {
+  const oldRows = currentRows(oldColumns);
+  const oldRowKey = tiles[0]?.grid.rowKey;
+  const expands = !empty && columns > oldColumns && rows >= oldRows;
+  if (empty) {
     for (const tile of tiles.splice(0)) removeTile(tile);
   } else {
     for (const tile of tiles.splice(count)) removeTile(tile);
@@ -424,11 +444,19 @@ $("#grid-form").onsubmit = event => {
     syncTileOrder();
   }
   customColumns = columns;
-  weights = {};
-  gridDialog.close();
+  weights = keepSizes ? {
+    gridColumns: growTracks(weights.gridColumns, oldColumns, columns),
+    gridRows: growTracks(weights[oldRowKey], oldRows, rows),
+  } : {};
   applyLayout();
   save();
-};
+}
+
+function growTracks(values, previousCount, count) {
+  if (values?.length !== previousCount || !previousCount || !values.every(value => Number.isFinite(value) && value > 0)) return;
+  const average = values.reduce((sum, value) => sum + value, 0) / previousCount;
+  return [...values, ...Array(count - previousCount).fill(average)];
+}
 
 function applyTracks(property, key, count) {
   const values = weights[key];
@@ -901,10 +929,23 @@ function connectSourceDrop(tile) {
 document.addEventListener("dragover", event => event.preventDefault());
 document.addEventListener("drop", event => event.preventDefault());
 
-$("#add-tile").onclick = () => {
-  addTile();
-  applyLayout();
-  save();
+addTileOptions.onbeforetoggle = event => {
+  if (event.newState !== "open") return;
+  const columns = currentColumns();
+  const rows = currentRows(columns);
+  const unfilled = rows * columns - tiles.length;
+  for (const [button, count] of [[addTilesBelow, columns + unfilled], [addTilesRight, Math.max(1, rows) + unfilled]]) {
+    $(".axis-count", button).textContent = `+${count} ${count === 1 ? "tile" : "tiles"}`;
+  }
+};
+addTileOptions.ontoggle = queueSitePlacement;
+addTilesBelow.onclick = () => {
+  addTileOptions.hidePopover();
+  applyGrid(currentRows() + 1, currentColumns(), false, true);
+};
+addTilesRight.onclick = () => {
+  addTileOptions.hidePopover();
+  applyGrid(Math.max(1, currentRows()), tiles.length ? currentColumns() + 1 : 1, false, true);
 };
 $("#settings").onclick = () => {
   settingsDialog.showModal();
@@ -1030,7 +1071,10 @@ const presentation = action => native({ type: "presentation", action });
 $("#fullscreen").onclick = () => presentation("fullscreen");
 $("#videos-only").onclick = () => presentation("videos_only");
 addEventListener("molo-presentation", ({ detail }) => {
-  if (detail.videosOnly || detail.hidden) cancelMove?.();
+  if (detail.videosOnly || detail.hidden) {
+    cancelMove?.();
+    if (addTileOptions.matches(":popover-open")) addTileOptions.hidePopover();
+  }
   const changedVisibility = appHidden !== detail.hidden;
   appHidden = detail.hidden;
   document.body.classList.toggle("videos-only", detail.videosOnly);
