@@ -40,7 +40,9 @@ token => {
     return;
   }
 
-  const post = window.ipc.postMessage.bind(window.ipc);
+  // Capture WebView2's transport before site code runs in the shared page context.
+  const bridge = window.chrome.webview;
+  const post = bridge.postMessage.bind(bridge);
   addEventListener("keydown", event => {
     if (!event.isTrusted || event.repeat || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
     if (event.composedPath().some(node => node instanceof HTMLElement &&
@@ -49,6 +51,6 @@ token => {
     if (!["f", "v", "h", "m"].includes(key)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    post(JSON.stringify({ token, key }));
+    post(`{"token":"${token}","key":"${key}"}`);
   }, true);
 }
