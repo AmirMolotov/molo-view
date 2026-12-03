@@ -8,6 +8,8 @@ The toolbar's Hover audio only checkbox keeps mouse input out of the player and 
 
 Website tiles show the site's own page and playback controls. Website fullscreen fills the tile's viewing area while the surrounding wall stays visible.
 
-App fullscreen uses the display for the whole wall. F10 toggles Videos only, which hides the Windows title bar and the wall controls. Escape hides and mutes the app, then restores it on the next press. Each pane can be closed directly. While a pane is being moved, a preview follows the pointer and identifies the destination.
+F toggles app fullscreen. V toggles Videos only, which hides the Windows title bar and wall controls. H toggles Hover audio only, and M switches between hover audio and all-pane audio. Escape hides and mutes the app, then restores it on the next press. Each pane can be closed directly. While a pane is being moved, a preview follows the pointer and identifies the destination.
+
+Crop & fit opens beside the wall and updates the selected pane as its edges are adjusted. Stretch to fill uses the pane's width and height, and the default fit preserves the picture's proportions.
 
 The bundled sample footage comes from Pexels clips [1409899](https://www.pexels.com/video/1409899/), [19361557](https://www.pexels.com/video/19361557/), and [857195](https://www.pexels.com/video/857195/).

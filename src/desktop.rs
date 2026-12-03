@@ -1,5 +1,5 @@
 use crate::web_url;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -32,7 +32,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::ScreenToClient,
     Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
     UI::Input::KeyboardAndMouse::{
-        EnableWindow, RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_ESCAPE, VK_F10, VK_F11,
+        EnableWindow, RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_ESCAPE,
     },
     UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, MessageBoxW, ShowWindow, MB_ICONERROR, MSG, SW_HIDE,
@@ -96,6 +96,22 @@ struct Placement {
     id: u32,
     bounds: Bounds,
     hover: Bounds,
+    framing: Option<Framing>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+struct Framing {
+    top: u8,
+    right: u8,
+    bottom: u8,
+    left: u8,
+    stretch: bool,
+}
+
+#[derive(Deserialize)]
+struct SiteShortcut {
+    token: String,
+    key: char,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -127,6 +143,8 @@ enum DesktopEvent {
     ShowWindow,
     Navigate { id: u32, url: String },
     Loaded { id: u32 },
+    ToggleHoverAudio,
+    ToggleAudioMode,
 }
 
 struct Site {
@@ -137,6 +155,7 @@ struct Site {
     bounds: Option<Bounds>,
     hover: Option<Bounds>,
     brightness: Option<u8>,
+    framing: Option<Framing>,
 }
 
 impl Site {
@@ -192,6 +211,21 @@ impl Site {
         }})()"#));
         self.brightness = Some(percent);
     }
+
+    fn apply_framing(&self) {
+        if let Ok(framing) = serde_json::to_string(&self.framing) {
+            let _ = self.view.evaluate_script(&format!(
+                "window.postMessage({{type:'molo-view-video-framing',framing:{framing}}}, '*')"
+            ));
+        }
+    }
+
+    fn set_framing(&mut self, framing: Option<Framing>) {
+        if self.framing != framing {
+            self.framing = framing;
+            self.apply_framing();
+        }
+    }
 }
 
 fn outside_workspace(url: &str, workspace: &url::Url) -> bool {
@@ -208,10 +242,34 @@ fn create_site(
 ) -> Result<Site, Box<dyn Error>> {
     let popup_origin = workspace.clone();
     let page_events = proxy.clone();
+    let shortcut_events = proxy.clone();
+    // Only the injected listener knows this capability. Site pages do not get the workspace bridge.
+    let shortcut_token = random_token()?;
+    let site_script = format!(
+        "({})('{shortcut_token}');",
+        include_str!("../ui/site-view.js")
+    );
     let view = WebViewBuilder::new_with_web_context(context)
         .with_url(url)
         .with_focused(false)
         .with_visible(false)
+        .with_initialization_script(site_script)
+        .with_ipc_handler(move |message| {
+            let Ok(shortcut) = serde_json::from_str::<SiteShortcut>(message.body()) else {
+                return;
+            };
+            if shortcut.token != shortcut_token {
+                return;
+            }
+            let event = match shortcut.key {
+                'f' => DesktopEvent::Presentation(PresentationAction::Fullscreen),
+                'v' => DesktopEvent::Presentation(PresentationAction::VideosOnly),
+                'h' => DesktopEvent::ToggleHoverAudio,
+                'm' => DesktopEvent::ToggleAudioMode,
+                _ => return,
+            };
+            let _ = shortcut_events.send_event(event);
+        })
         .with_navigation_handler(move |url| outside_workspace(&url, &workspace))
         .with_on_page_load_handler(move |event, _| {
             if matches!(event, PageLoadEvent::Finished) {
@@ -235,6 +293,7 @@ fn create_site(
         bounds: None,
         hover: None,
         brightness: None,
+        framing: None,
     })
 }
 
@@ -272,19 +331,16 @@ fn presentation_shortcuts(
             args.KeyEventKind(&mut kind)?;
             args.PhysicalKeyStatus(&mut status)?;
         }
-        let action = match key as u16 {
-            VK_F11 => PresentationAction::Fullscreen,
-            VK_F10 => PresentationAction::VideosOnly,
-            VK_ESCAPE => PresentationAction::Hide,
-            _ => return Ok(()),
-        };
+        if key != u32::from(VK_ESCAPE) {
+            return Ok(());
+        }
         unsafe { args.SetHandled(true)? };
         if matches!(
             kind,
             COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN | COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
         ) && !status.WasKeyDown.as_bool()
         {
-            let _ = events.send_event(DesktopEvent::Presentation(action));
+            let _ = events.send_event(DesktopEvent::Presentation(PresentationAction::Hide));
         }
         Ok(())
     }));
@@ -325,7 +381,7 @@ fn publish_presentation(app: &WebView, state: Presentation) {
     ));
 }
 
-pub fn workspace_route() -> Result<String, Box<dyn Error>> {
+fn random_token() -> Result<String, Box<dyn Error>> {
     let mut random = [0u8; 16];
     let status = unsafe {
         BCryptGenRandom(
@@ -338,11 +394,15 @@ pub fn workspace_route() -> Result<String, Box<dyn Error>> {
     if status != 0 {
         return Err("Could not initialize the desktop workspace.".into());
     }
-    let mut route = String::from("/workspace/");
+    let mut token = String::with_capacity(32);
     for byte in random {
-        write!(&mut route, "{byte:02x}")?;
+        write!(&mut token, "{byte:02x}")?;
     }
-    Ok(route)
+    Ok(token)
+}
+
+pub fn workspace_route() -> Result<String, Box<dyn Error>> {
+    Ok(format!("/workspace/{}", random_token()?))
 }
 
 pub fn show_error(message: &str) {
@@ -508,6 +568,12 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
             Event::UserEvent(DesktopEvent::Command(Command::Close { id })) => {
                 sites.remove(&id);
             }
+            Event::UserEvent(DesktopEvent::ToggleHoverAudio) => {
+                notify(&app, "molo-toggle-hover-audio", None);
+            }
+            Event::UserEvent(DesktopEvent::ToggleAudioMode) => {
+                notify(&app, "molo-toggle-audio-mode", None);
+            }
             Event::UserEvent(DesktopEvent::Command(Command::Position {
                 tiles,
                 dim,
@@ -529,6 +595,9 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
                     site.set_input(!audio_only);
                     site.position(placement.map(|tile| tile.bounds));
                     site.hover = placement.map(|tile| tile.hover);
+                    if let Some(tile) = placement {
+                        site.set_framing(tile.framing);
+                    }
                 }
             }
             Event::UserEvent(DesktopEvent::Navigate { id, url }) => {
@@ -539,6 +608,7 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
             Event::UserEvent(DesktopEvent::Loaded { id }) => {
                 if let Some(site) = sites.get_mut(&id) {
                     site.brightness = None;
+                    site.apply_framing();
                 }
             }
             _ => {}

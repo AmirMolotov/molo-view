@@ -23,16 +23,37 @@
         <p id="tile-count"></p>
       </div>
       <div class="toolbar">
-        <button class="button quiet" id="fullscreen" data-icon="fullscreen" aria-keyshortcuts="F11" aria-pressed="false" title="Toggle fullscreen (F11)">Fullscreen</button>
-        <button class="button quiet" id="videos-only" data-icon="videos" aria-keyshortcuts="F10" aria-pressed="false" title="Toggle the title bar and controls (F10)">Videos only</button>
-        <label class="check hover-audio-only" title="Hover to listen. Turn off to use the website player."><input id="hover-audio-only" type="checkbox"> Hover audio only</label>
+        <button class="button quiet" id="fullscreen" data-icon="fullscreen" aria-keyshortcuts="F" aria-pressed="false" title="Toggle fullscreen (F)">Fullscreen</button>
+        <button class="button quiet" id="videos-only" data-icon="videos" aria-keyshortcuts="V" aria-pressed="false" title="Toggle the title bar and controls (V)">Videos only</button>
+        <label class="check hover-audio-only" title="Hover to listen (H). Turn off to use the website player."><input id="hover-audio-only" type="checkbox" aria-keyshortcuts="H"> Hover audio only</label>
         <button class="button quiet" id="play-all" data-icon="play">Play all</button>
         <button class="button outlined" id="grid-setup" data-icon="grid">Grid setup</button>
         <button class="button primary" id="add-tile" data-icon="plus">Add tile</button>
       </div>
     </section>
-    <div class="wall-scroll" id="wall-scroll">
-      <div class="wall" id="wall" aria-label="Video tiles"></div>
+    <div class="wall-area" id="wall-area">
+      <div class="wall-scroll" id="wall-scroll">
+        <div class="wall" id="wall" aria-label="Video tiles"></div>
+      </div>
+      <aside class="crop-panel" id="crop-panel" aria-labelledby="crop-title" hidden>
+        <div class="crop-header">
+          <h2 id="crop-title">Crop &amp; fit</h2>
+          <button class="button icon quiet" id="crop-done" type="button" data-icon="close" aria-label="Close Crop &amp; fit"></button>
+        </div>
+        <p class="hint" id="crop-tile-name"></p>
+        <div class="crop-edges" id="crop-edges">
+          <label for="crop-top">Top <output for="crop-top">0%</output></label>
+          <input id="crop-top" data-edge="top" type="range" min="0" max="95" value="0">
+          <label for="crop-right">Right <output for="crop-right">0%</output></label>
+          <input id="crop-right" data-edge="right" type="range" min="0" max="95" value="0">
+          <label for="crop-bottom">Bottom <output for="crop-bottom">0%</output></label>
+          <input id="crop-bottom" data-edge="bottom" type="range" min="0" max="95" value="0">
+          <label for="crop-left">Left <output for="crop-left">0%</output></label>
+          <input id="crop-left" data-edge="left" type="range" min="0" max="95" value="0">
+        </div>
+        <label class="check crop-stretch"><input id="crop-stretch" type="checkbox"> Stretch to fill</label>
+        <button class="button quiet" id="crop-reset" type="button">Reset crop &amp; fit</button>
+      </aside>
     </div>
     <footer class="status-bar">
       <span id="audio-status"><span data-icon="volume"></span><span id="audio-label">Hover a tile to hear it</span></span>
@@ -108,7 +129,7 @@
     <div class="dialog-header"><h2 id="settings-title">Settings</h2><button class="button icon quiet close-dialog" data-icon="close" aria-label="Close"></button></div>
     <div class="setting audio-setting">
       <label for="audio-mode">Pane audio</label>
-      <select id="audio-mode">
+      <select id="audio-mode" aria-keyshortcuts="M">
         <option value="hover">Hovered pane</option>
         <option value="all">Audio on all panes</option>
       </select>
@@ -141,6 +162,7 @@
           <button class="button icon quiet next" aria-label="Next video" title="Next video" data-icon="next" hidden></button>
           <span class="tile-rule"></span>
           <button class="button icon quiet source" aria-label="Change source" title="Change source" data-icon="more"></button>
+          <button class="button icon quiet crop" aria-label="Crop &amp; fit" title="Crop &amp; fit" aria-pressed="false" data-icon="crop"></button>
           <button class="button icon quiet move" aria-label="Move tile" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown" title="Drag to move tile" data-icon="drag"></button>
           <button class="button icon quiet resize" aria-label="Resize tile" title="Drag to resize tile" data-icon="resize"></button>
           <button class="button icon quiet close-tile" aria-label="Close tile" title="Close tile" data-icon="close"></button>

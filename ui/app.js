@@ -1,6 +1,10 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const wall = $("#wall");
+const wallArea = $("#wall-area");
 const wallScroll = $("#wall-scroll");
+const cropPanel = $("#crop-panel");
+const cropInputs = [...cropPanel.querySelectorAll("[data-edge]")];
+const cropStretch = $("#crop-stretch");
 const sourceDialog = $("#source-dialog");
 const settingsDialog = $("#settings-dialog");
 const layoutsDialog = $("#layouts-dialog");
@@ -36,6 +40,7 @@ const icons = {
   seek: '<path d="M19 7a8 8 0 1 0 1 9M19 3v5h-5m-3 1 4 3-4 3z"/>',
   next: '<path d="m5 6 10 6-10 6zm14 0v12"/>',
   resize: '<path d="M19 8 8 19m11-5-5 5M19 4v15H4"/>',
+  crop: '<path d="M6 3v13a2 2 0 0 0 2 2h13M3 6h13a2 2 0 0 1 2 2v13"/>',
   drag: '<path d="M8 5h.01M16 5h.01M8 12h.01M16 12h.01M8 19h.01M16 19h.01" stroke-width="3"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -66,7 +71,9 @@ let audioMode = ["hover", "dim", "all"].includes(saved.audioMode) ? saved.audioM
 let hoverAudioOnly = saved.hoverAudioOnly ?? (audioMode !== "dim");
 let customColumns = null;
 let audible = null;
+let hoveredWebsite = null;
 let editing = null;
+let cropTile = null;
 let nextSiteId = 0;
 let sitePlacementFrame;
 let weights = {};
@@ -82,6 +89,7 @@ function wallSnapshot(sourceForStorage) {
     tiles: tiles.map(tile => ({
       source: tile.source ? sourceForStorage(tile.source) : null,
       queue: tile.queue.map(sourceForStorage).filter(Boolean),
+      framing: tile.framing,
     })),
   };
 }
@@ -111,6 +119,7 @@ async function layoutStorage(mode, operation) {
 }
 
 function restoreWall(state) {
+  setCropTile(null);
   setAudio(null);
   for (const tile of tiles.splice(0)) removeTile(tile);
   const { gridColumns, gridRows, narrowRows } = state.weights ?? {};
@@ -118,8 +127,8 @@ function restoreWall(state) {
   customColumns = Number.isSafeInteger(state.columns) && state.columns > 0
     ? state.columns : null;
   const entries = Array.isArray(state.tiles) ? state.tiles : [...samples.map(source => ({ source })), {}];
-  entries.forEach(({ source, queue }) => {
-    addTile(source ? { ...source } : null, Array.isArray(queue) ? queue.map(item => ({ ...item })) : []);
+  entries.forEach(({ source, queue, framing }) => {
+    addTile(source ? { ...source } : null, Array.isArray(queue) ? queue.map(item => ({ ...item })) : [], framing);
   });
   applyLayout();
 }
@@ -190,6 +199,71 @@ function native(command) {
   window.ipc.postMessage(JSON.stringify(command));
 }
 
+const oppositeEdge = { top: "bottom", bottom: "top", left: "right", right: "left" };
+
+function readFraming(value) {
+  const edge = name => Math.min(95, Math.max(0, Math.round(Number(value?.[name]) || 0)));
+  const top = edge("top");
+  const left = edge("left");
+  return { top, left, bottom: Math.min(edge("bottom"), 95 - top), right: Math.min(edge("right"), 95 - left),
+    stretch: value?.stretch === true };
+}
+
+function applyFraming(tile) {
+  const video = tile.video;
+  if (video) {
+    const { top, right, bottom, left, stretch } = tile.framing ?? readFraming(null);
+    video.style.setProperty("object-view-box", tile.framing ? `inset(${top}% ${right}% ${bottom}% ${left}%)` : "");
+    video.classList.toggle("is-framed", !!tile.framing);
+    video.toggleAttribute("data-stretch", stretch);
+  }
+  queueSitePlacement();
+}
+
+function showCropValues() {
+  if (!cropTile) return;
+  $("#crop-tile-name").textContent = cropTile.title.textContent;
+  const framing = cropTile.framing ?? readFraming(null);
+  for (const input of cropInputs) {
+    input.max = 95 - framing[oppositeEdge[input.dataset.edge]];
+    input.value = framing[input.dataset.edge];
+    input.labels[0].querySelector("output").value = `${input.value}%`;
+  }
+  cropStretch.checked = framing.stretch;
+}
+
+function setCropTile(tile) {
+  if (cropTile === tile) return;
+  cropTile?.crop.setAttribute("aria-pressed", "false");
+  cropTile = tile;
+  cropPanel.hidden = !tile;
+  if (tile) {
+    tile.crop.setAttribute("aria-pressed", "true");
+    showCropValues();
+    requestAnimationFrame(() => {
+      if (cropTile === tile) tile.screen.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+  }
+  queueSitePlacement();
+}
+
+function changeFraming(value) {
+  if (!cropTile) return;
+  cropTile.framing = value ? readFraming(value) : null;
+  showCropValues();
+  applyFraming(cropTile);
+  save();
+}
+
+$("#crop-done").onclick = () => {
+  const button = cropTile?.crop;
+  setCropTile(null);
+  button?.focus();
+};
+$("#crop-reset").onclick = () => changeFraming(null);
+$("#crop-edges").oninput = event => changeFraming({ ...cropTile.framing, [event.target.dataset.edge]: event.target.valueAsNumber });
+cropStretch.onchange = () => changeFraming({ ...cropTile.framing, stretch: cropStretch.checked });
+
 function positionSites() {
   const scale = window.devicePixelRatio;
   const size = document.documentElement;
@@ -207,7 +281,7 @@ function positionSites() {
     for (const tile of tiles) {
       if (!tile.siteId || tile.failed) continue;
       const bounds = physicalBounds(tile.screen);
-      if (bounds) placement.push({ id: tile.siteId, bounds, hover: physicalBounds(tile.element) || bounds });
+      if (bounds) placement.push({ id: tile.siteId, bounds, hover: physicalBounds(tile.element) || bounds, framing: tile.framing });
     }
   }
   native({ type: "position", tiles: placement, dim, local_audio: !!audible?.player,
@@ -233,7 +307,7 @@ function applyLayout() {
   const columns = customColumns ?? (narrow ? 1 : automaticColumns());
   const rows = Math.ceil(tiles.length / columns);
   const rowKey = narrow ? "narrowRows" : "gridRows";
-  wallScroll.style.setProperty("--wall-min", `${Math.max(440, rows * 215)}px`);
+  wallArea.style.setProperty("--wall-min", `${Math.max(440, rows * 215)}px`);
   wall.style.setProperty("--wall-columns", columns);
   applyTracks("--column-tracks", "gridColumns", columns);
   applyTracks("--row-tracks", rowKey, rows);
@@ -253,6 +327,7 @@ function applyLayout() {
 }
 
 function removeTile(tile) {
+  if (cropTile === tile) setCropTile(null);
   detach(tile);
   observeScreens.unobserve(tile.screen);
   tile.element.remove();
@@ -535,6 +610,7 @@ function updateGlobalPlayback() {
 
 function updateTile(tile) {
   tile.title.textContent = tile.source?.title || "Empty tile";
+  if (cropTile === tile) showCropValues();
   tile.element.classList.toggle("is-website", tile.source?.kind === "site");
   tile.websiteSlot.textContent = tile.source?.kind === "site" ? tile.title.textContent : "";
   tile.empty.hidden = !!tile.source;
@@ -576,24 +652,25 @@ function openSource(tile) {
   setAudio(null);
 }
 
-function addTile(source = null, queue = []) {
+function addTile(source = null, queue = [], framing) {
   const element = $("#tile-template").content.firstElementChild.cloneNode(true);
   applyIcons(element);
   const tile = {
-    element, source: null, queue, revision: 0, screen: $(".screen", element),
+    element, source: null, queue, framing: framing ? readFraming(framing) : null, revision: 0, screen: $(".screen", element),
     websiteSlot: $(".website-slot", element),
     title: $("h2", element), detail: $(".tile-info p", element),
     picture: $(".picture", element), empty: $(".empty", element),
     message: $(".tile-message", element), messageText: $(".tile-message [role=status]", element),
     permission: $(".tile-message button", element), indicator: $(".audio-indicator", element),
     play: $(".play", element), seek: $(".seek", element), next: $(".next", element),
-    resize: $(".resize", element), move: $(".move", element), close: $(".close-tile", element),
+    resize: $(".resize", element), move: $(".move", element), close: $(".close-tile", element), crop: $(".crop", element),
   };
   $(".source", element).onclick = $(".empty-add", element).onclick = () => openSource(tile);
   tile.play.onclick = () => tile.playing ? tile.player?.pause() : tile.player?.play();
   tile.seek.onclick = () => tile.player?.seek();
   tile.next.onclick = () => nextVideo(tile);
   tile.close.onclick = () => closeTile(tile);
+  tile.crop.onclick = () => setCropTile(cropTile === tile ? null : tile);
   element.addEventListener("pointerenter", event => {
     if (event.pointerType === "mouse") setAudio(tile);
   });
@@ -621,6 +698,7 @@ function detach(tile) {
   }
   tile.player?.destroy();
   tile.player = null;
+  tile.video = null;
   tile.playing = false;
   tile.failed = false;
   tile.picture.replaceChildren();
@@ -665,6 +743,7 @@ function nativePlayer(tile, source, autoPlay) {
     if (!hoverAudioOnly) video.paused ? play() : video.pause();
   });
   tile.picture.append(video);
+  tile.video = video;
   tile.player = {
     play, pause: () => video.pause(), mute: muted => { video.muted = muted; },
     seek: () => { if (Number.isFinite(video.duration)) video.currentTime = Math.min(video.currentTime + 10, video.duration); },
@@ -677,6 +756,7 @@ function nativePlayer(tile, source, autoPlay) {
     },
   };
   syncAudio(tile);
+  applyFraming(tile);
   if (autoPlay) play();
 }
 
@@ -840,23 +920,34 @@ document.querySelectorAll(".close-dialog").forEach(button => {
   button.onclick = () => button.closest("dialog").close();
 });
 opacity.oninput = () => { setDim(Number(opacity.value)); save(); };
+const hoveredAudioMode = () => hoverAudioOnly ? "hover" : "dim";
 function updateAudioSetting() {
   audioSetting.value = audioMode === "all" ? "all" : "hover";
   hoverAudioSetting.checked = hoverAudioOnly;
   $("#opacity-setting").hidden = $("#opacity-status").hidden = audioMode !== "dim";
-  setAudio(null);
+  const hovered = hoveredWebsite?.siteId && tiles.includes(hoveredWebsite)
+    ? hoveredWebsite : tiles.find(tile => tile.element.matches(":hover"));
+  setAudio(hovered);
 }
 audioSetting.onchange = () => {
-  audioMode = audioSetting.value === "all" ? "all" : hoverAudioOnly ? "hover" : "dim";
+  audioMode = audioSetting.value === "all" ? "all" : hoveredAudioMode();
   updateAudioSetting();
   save();
 };
-hoverAudioSetting.onchange = () => {
-  hoverAudioOnly = hoverAudioSetting.checked;
-  if (audioMode !== "all") audioMode = hoverAudioOnly ? "hover" : "dim";
+function toggleHoverAudio() {
+  hoverAudioOnly = !hoverAudioOnly;
+  if (audioMode !== "all") audioMode = hoveredAudioMode();
   updateAudioSetting();
   save();
-};
+}
+function toggleAudioMode() {
+  audioMode = audioMode === "all" ? hoveredAudioMode() : "all";
+  updateAudioSetting();
+  save();
+}
+hoverAudioSetting.onchange = toggleHoverAudio;
+addEventListener("molo-toggle-hover-audio", toggleHoverAudio);
+addEventListener("molo-toggle-audio-mode", toggleAudioMode);
 const presentation = action => native({ type: "presentation", action });
 $("#fullscreen").onclick = () => presentation("fullscreen");
 $("#videos-only").onclick = () => presentation("videos_only");
@@ -875,17 +966,21 @@ addEventListener("molo-presentation", ({ detail }) => {
   }
 });
 addEventListener("keydown", event => {
-  if (event.repeat) return;
-  if (event.key === "F11") {
-    event.preventDefault();
-    presentation("fullscreen");
-  } else if (event.key === "F10") {
-    event.preventDefault();
-    presentation("videos_only");
-  } else if (event.key === "Escape") {
+  if (event.repeat || event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key === "Escape") {
     event.preventDefault();
     presentation("hide");
+    return;
   }
+  if (event.composedPath().some(node => node instanceof HTMLElement &&
+      (node.isContentEditable || node.matches("input, textarea, select, [role=textbox]")))) return;
+  const key = event.key.toLowerCase();
+  if (!["f", "v", "h", "m"].includes(key)) return;
+  event.preventDefault();
+  if (key === "f") presentation("fullscreen");
+  else if (key === "v") presentation("videos_only");
+  else if (key === "h") toggleHoverAudio();
+  else toggleAudioMode();
 });
 singleColumn.addEventListener("change", applyLayout);
 document.addEventListener("visibilitychange", () => {
@@ -899,6 +994,7 @@ const dialogObserver = new MutationObserver(positionSites);
 document.querySelectorAll("dialog").forEach(dialog => dialogObserver.observe(dialog, { attributes: true, attributeFilter: ["open"] }));
 addEventListener("molo-site-hover", event => {
   const tile = tiles.find(item => item.siteId && item.siteId === event.detail);
+  hoveredWebsite = tile ?? null;
   if (audioMode !== "all" && (tile || audible?.siteId)) setAudio(tile);
 });
 addEventListener("molo-site-error", event => {
