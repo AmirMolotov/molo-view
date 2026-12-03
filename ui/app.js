@@ -147,7 +147,7 @@ function setDim(value) {
 }
 
 function updateGlobalPlayback() {
-  playAll.disabled = !tiles.some(tile => tile.player);
+  playAll.disabled = !tiles.some(tile => tile.player && tile.player.ready !== false && !tile.failed);
   const playing = tiles.some(tile => tile.playing);
   playAll.textContent = playing ? "Pause all" : "Play all";
   icon(playAll, playing ? "pause" : "play");
@@ -161,7 +161,7 @@ function updateTile(tile) {
   icon(tile.play, tile.playing ? "pause" : "play");
   tile.play.title = tile.playing ? "Pause" : "Play";
   tile.play.setAttribute("aria-label", tile.play.title);
-  tile.play.disabled = !tile.player || tile.failed;
+  tile.play.disabled = !tile.player || tile.player.ready === false || tile.failed;
   tile.seek.disabled = tile.play.disabled;
   tile.next.hidden = !tile.queue.length;
   updateGlobalPlayback();
@@ -297,16 +297,24 @@ function getYouTubeAPI() {
   youtubeAPI ??= new Promise((resolve, reject) => {
     const script = document.createElement("script");
     const failed = () => {
+      clearTimeout(timer);
       script.remove();
+      if (!window.YT?.Player && window.YT) window.YT.loading = 0;
       youtubeAPI = null;
       reject(new Error("YouTube could not load. Check your connection and try again."));
     };
-    const timer = setTimeout(failed, 12000);
-    window.onYouTubeIframeAPIReady = () => {
+    const timer = setTimeout(failed, 20000);
+    const ready = () => {
+      if (!window.YT?.Player) return;
       clearTimeout(timer);
       resolve(window.YT);
     };
-    script.onerror = () => { clearTimeout(timer); failed(); };
+    window.onYouTubeIframeAPIReady = ready;
+    script.onload = () => {
+      ready();
+      window.YT?.ready?.(ready);
+    };
+    script.onerror = failed;
     script.src = "https://www.youtube.com/iframe_api";
     document.head.append(script);
   });
@@ -335,6 +343,7 @@ async function youtubePlayer(tile, source, revision, autoPlay) {
         ready = true;
         message(tile);
         syncAudio(tile);
+        updateTile(tile);
         if (autoPlay) player.playVideo();
       },
       onStateChange: ({ data }) => {
@@ -344,6 +353,7 @@ async function youtubePlayer(tile, source, revision, autoPlay) {
           return;
         }
         tile.playing = data === YT.PlayerState.PLAYING;
+        if (tile.playing) message(tile);
         updateTile(tile);
       },
       onAutoplayBlocked: () => {
@@ -356,6 +366,7 @@ async function youtubePlayer(tile, source, revision, autoPlay) {
     },
   });
   tile.player = {
+    get ready() { return ready; },
     play: () => { if (ready) player.playVideo(); },
     pause: () => { if (ready) player.pauseVideo(); },
     mute: muted => { if (ready) muted ? player.mute() : player.unMute(); },
