@@ -1,5 +1,5 @@
 # Molo View
 
-Molo View is a desktop video wall. Assign a local file or a web video to each tile, resize tiles together, and listen by pointing at a video. The dark workspace starts with an evenly sized grid. The viewer can adjust how much the other tiles dim.
+Molo View is a Windows desktop video wall. Choose rows and columns, assign a local file or website to each pane, and resize or reorder the panes. Listen to the hovered pane or all panes. Hover can optionally dim the other panes.
 
 The first view should let someone start watching or choose their own source immediately. Playback and resizing stay in the workspace, and source and audio state remain legible alongside the video.

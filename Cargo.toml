@@ -15,7 +15,7 @@ url = "2"
 tao = "0.38"
 webview2-com = "0.39"
 windows-core = "0.62"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging"] }
 wry = "0.58.2"
 
 [target.'cfg(windows)'.build-dependencies]

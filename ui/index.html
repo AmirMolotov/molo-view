@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#181a16">
   <title>Molo View</title>
-  <link rel="stylesheet" href="/style.css">
-  <script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <header class="app-bar">
@@ -24,15 +24,38 @@
       </div>
       <div class="toolbar">
         <button class="button quiet" id="play-all" data-icon="play">Play all</button>
+        <button class="button outlined" id="grid-setup" data-icon="grid">Grid setup</button>
         <button class="button primary" id="add-tile" data-icon="plus">Add tile</button>
       </div>
     </section>
-    <div class="wall" id="wall" aria-label="Video tiles"></div>
+    <div class="wall-scroll" id="wall-scroll">
+      <div class="wall" id="wall" aria-label="Video tiles"></div>
+    </div>
     <footer class="status-bar">
       <span id="audio-status"><span data-icon="volume"></span><span id="audio-label">Hover a tile to hear it</span></span>
       <span id="opacity-status"></span>
     </footer>
   </main>
+
+  <dialog id="grid-dialog" aria-labelledby="grid-title">
+    <div class="dialog-header"><h2 id="grid-title">Grid setup</h2><button class="button icon quiet close-dialog" data-icon="close" aria-label="Close"></button></div>
+    <form id="grid-form">
+      <div class="grid-editor">
+        <div class="grid-fields">
+          <label for="grid-rows">Rows</label>
+          <input id="grid-rows" type="number" required min="1" step="1">
+          <label for="grid-columns">Columns</label>
+          <input id="grid-columns" type="number" required min="1" step="1">
+        </div>
+        <div class="grid-preview" id="grid-preview" aria-hidden="true"></div>
+      </div>
+      <p class="hint" id="grid-status" role="status"></p>
+      <div class="dialog-footer">
+        <label class="check"><input id="grid-empty" type="checkbox"> Start with empty tiles</label>
+        <button class="button primary" id="apply-grid" type="submit">Apply grid</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="layouts-dialog" aria-labelledby="layouts-title">
     <div class="dialog-header"><h2 id="layouts-title">Layouts</h2><button class="button icon quiet close-dialog" data-icon="close" aria-label="Close"></button></div>
@@ -50,7 +73,6 @@
       <ul id="layout-list" class="layout-list"></ul>
     </section>
     <p id="layout-status" class="hint" role="status" hidden></p>
-    <button class="button quiet" id="import-edge-layouts" type="button" hidden>Import layouts from Edge</button>
   </dialog>
 
   <dialog id="source-dialog" aria-labelledby="source-title">
@@ -76,7 +98,16 @@
 
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <div class="dialog-header"><h2 id="settings-title">Settings</h2><button class="button icon quiet close-dialog" data-icon="close" aria-label="Close"></button></div>
-    <div class="setting">
+    <div class="setting audio-setting">
+      <label for="audio-mode">Pane audio</label>
+      <select id="audio-mode">
+        <option value="hover">Hover for audio</option>
+        <option value="dim">Hover and dim other panes</option>
+        <option value="all">Audio on all panes</option>
+      </select>
+      <p class="hint">Hovering changes sound without moving keyboard focus.</p>
+    </div>
+    <div class="setting" id="opacity-setting">
       <div class="setting-label"><label for="opacity">Inactive tile opacity</label><output id="opacity-value" for="opacity"></output></div>
       <input id="opacity" type="range" min="20" max="100" step="1">
       <p class="hint">Applied to other videos while you hover a tile. Set to 100% to turn dimming off.</p>
@@ -103,6 +134,7 @@
           <button class="button icon quiet next" aria-label="Next video" title="Next video" data-icon="next" hidden></button>
           <span class="tile-rule"></span>
           <button class="button icon quiet source" aria-label="Change source" title="Change source" data-icon="more"></button>
+          <button class="button icon quiet move" aria-label="Move tile" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown" title="Drag to move tile" data-icon="drag"></button>
           <button class="button icon quiet resize" aria-label="Resize tile" title="Drag to resize tile" data-icon="resize"></button>
         </div>
       </div>

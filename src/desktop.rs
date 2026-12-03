@@ -1,18 +1,11 @@
 use crate::web_url;
-use axum::{
-    extract::{Json, State},
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
-    routing::get,
-    Router,
-};
 use serde::Deserialize;
-use serde_json::Value;
 use std::{
     collections::HashMap,
     error::Error,
+    fmt::Write,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    ptr::null_mut,
     time::{Duration, Instant},
 };
 use tao::{
@@ -27,7 +20,11 @@ use windows_core::Interface;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     Graphics::Gdi::ScreenToClient,
-    UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow},
+    Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
+    UI::WindowsAndMessaging::{
+        GetCursorPos, GetForegroundWindow, MessageBoxW, ShowWindow, MB_ICONERROR, SW_HIDE,
+        SW_SHOWNOACTIVATE,
+    },
 };
 use wry::{
     NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows,
@@ -47,86 +44,16 @@ enum Command {
         tiles: Vec<Placement>,
         dim: u8,
         local_audio: bool,
-    },
-    ImportEdgeLayouts {
-        token: String,
+        audio_mode: AudioMode,
     },
 }
 
-#[derive(Clone, Default)]
-pub struct LayoutTransfer(Arc<Mutex<Option<TransferRequest>>>);
-
-struct TransferRequest {
-    token: String,
-    deadline: Instant,
-    layouts: Option<Value>,
-}
-
-impl LayoutTransfer {
-    pub fn router(&self) -> Router {
-        Router::new()
-            .route("/edge-layouts", get(receive_layouts).post(send_layouts))
-            .with_state(self.clone())
-    }
-
-    fn open_edge(&self, workspace: &url::Url, token: String) -> std::io::Result<()> {
-        let mut url = workspace.clone();
-        url.set_fragment(Some(&format!("molo-layout-transfer={token}")));
-        *self.0.lock().unwrap() = Some(TransferRequest {
-            token,
-            deadline: Instant::now() + Duration::from_secs(120),
-            layouts: None,
-        });
-        std::process::Command::new("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
-            .arg(format!("--app={url}"))
-            .spawn()?;
-        Ok(())
-    }
-}
-
-fn matches_transfer(request: &TransferRequest, headers: &HeaderMap) -> bool {
-    Instant::now() < request.deadline
-        && headers
-            .get("x-molo-transfer")
-            .and_then(|header| header.to_str().ok())
-            == Some(&request.token)
-}
-
-async fn send_layouts(
-    State(transfer): State<LayoutTransfer>,
-    headers: HeaderMap,
-    Json(layouts): Json<Vec<Value>>,
-) -> StatusCode {
-    let mut transfer = transfer.0.lock().unwrap();
-    let Some(request) = transfer
-        .as_mut()
-        .filter(|request| matches_transfer(request, &headers))
-    else {
-        return StatusCode::FORBIDDEN;
-    };
-    if request.layouts.is_some() {
-        return StatusCode::CONFLICT;
-    }
-    request.layouts = Some(Value::Array(layouts));
-    StatusCode::NO_CONTENT
-}
-
-async fn receive_layouts(
-    State(transfer): State<LayoutTransfer>,
-    headers: HeaderMap,
-) -> axum::response::Response {
-    let mut transfer = transfer.0.lock().unwrap();
-    let Some(request) = transfer
-        .as_mut()
-        .filter(|request| matches_transfer(request, &headers))
-    else {
-        return StatusCode::FORBIDDEN.into_response();
-    };
-    if let Some(layouts) = request.layouts.take() {
-        *transfer = None;
-        return Json(layouts).into_response();
-    }
-    StatusCode::NO_CONTENT.into_response()
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum AudioMode {
+    Hover,
+    Dim,
+    All,
 }
 
 #[derive(Deserialize)]
@@ -168,6 +95,7 @@ enum DesktopEvent {
 struct Site {
     view: WebView,
     audio: ICoreWebView2_8,
+    muted: bool,
     bounds: Option<Bounds>,
     hover: Option<Bounds>,
     brightness: Option<u8>,
@@ -181,8 +109,23 @@ impl Site {
         if let Some(bounds) = bounds {
             let _ = self.view.set_bounds(bounds.rect());
         }
-        let _ = self.view.set_visible(bounds.is_some());
+        if self.bounds.is_some() != bounds.is_some() {
+            let visible = bounds.is_some();
+            unsafe {
+                ShowWindow(
+                    self.view.hwnd().0.cast(),
+                    if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
+                );
+                let _ = self.view.controller().SetIsVisible(visible);
+            }
+        }
         self.bounds = bounds;
+    }
+
+    fn mute(&mut self, muted: bool) {
+        if self.muted != muted && unsafe { self.audio.SetIsMuted(muted) }.is_ok() {
+            self.muted = muted;
+        }
     }
 
     fn dim(&mut self, percent: u8) {
@@ -240,32 +183,11 @@ fn create_site(
     Ok(Site {
         view,
         audio,
+        muted: true,
         bounds: None,
         hover: None,
         brightness: None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn layouts_transfer_requires_the_current_token_before_expiry() {
-        let mut request = TransferRequest {
-            token: "test-token".into(),
-            deadline: Instant::now() + Duration::from_secs(2),
-            layouts: None,
-        };
-        let mut headers = HeaderMap::new();
-        assert!(!matches_transfer(&request, &headers));
-        headers.insert("x-molo-transfer", "other-token".parse().unwrap());
-        assert!(!matches_transfer(&request, &headers));
-        headers.insert("x-molo-transfer", "test-token".parse().unwrap());
-        assert!(matches_transfer(&request, &headers));
-        request.deadline = Instant::now();
-        assert!(!matches_transfer(&request, &headers));
-    }
 }
 
 fn pointer(window: &Window) -> Option<POINT> {
@@ -286,8 +208,45 @@ fn notify(view: &WebView, name: &str, id: Option<u32>) {
     ));
 }
 
-pub fn run(origin: &str, transfer: LayoutTransfer) -> Result<(), Box<dyn Error>> {
-    let workspace = url::Url::parse(origin)?;
+pub fn workspace_route() -> Result<String, Box<dyn Error>> {
+    let mut random = [0u8; 16];
+    let status = unsafe {
+        BCryptGenRandom(
+            null_mut(),
+            random.as_mut_ptr(),
+            random.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        return Err("Could not initialize the desktop workspace.".into());
+    }
+    let mut route = String::from("/workspace/");
+    for byte in random {
+        write!(&mut route, "{byte:02x}")?;
+    }
+    Ok(route)
+}
+
+pub fn show_error(message: &str) {
+    let wide = |value: &str| {
+        value
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>()
+    };
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            wide(message).as_ptr(),
+            wide("Molo View").as_ptr(),
+            MB_ICONERROR,
+        );
+    }
+}
+
+pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
+    let workspace = url::Url::parse(address)?;
     let profile =
         PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?)
             .join("Molo View");
@@ -302,19 +261,16 @@ pub fn run(origin: &str, transfer: LayoutTransfer) -> Result<(), Box<dyn Error>>
         .with_inner_size(LogicalSize::new(1280, 800))
         .with_min_inner_size(LogicalSize::new(330, 400))
         .build(&event_loop)?;
-    let app_origin = workspace.origin();
-    let ipc_origin = app_origin.clone();
+    let app_url = workspace.clone();
+    let ipc_url = app_url.clone();
     let ipc_events = events.clone();
     let app = WebViewBuilder::new_with_web_context(&mut context)
-        .with_url(origin)
+        .with_url(address)
         .with_background_color((24, 26, 22, 255))
-        .with_initialization_script("window.moloDesktop = true")
-        .with_navigation_handler(move |url| {
-            web_url(&url).is_some_and(|url| url.origin() == app_origin)
-        })
+        .with_navigation_handler(move |url| web_url(&url).as_ref() == Some(&app_url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
-            if web_url(&request.uri().to_string()).is_some_and(|url| url.origin() == ipc_origin) {
+            if web_url(&request.uri().to_string()).as_ref() == Some(&ipc_url) {
                 if let Ok(command) = serde_json::from_str(request.body()) {
                     let _ = ipc_events.send_event(DesktopEvent::Command(command));
                 }
@@ -326,6 +282,7 @@ pub fn run(origin: &str, transfer: LayoutTransfer) -> Result<(), Box<dyn Error>>
     let mut hovered = None;
     let mut inactive_opacity = 100;
     let mut local_audio_active = false;
+    let mut audio_mode = AudioMode::Hover;
     event_loop.run(move |event, _, control| {
         *control = if sites.is_empty() {
             ControlFlow::Wait
@@ -363,23 +320,15 @@ pub fn run(origin: &str, transfer: LayoutTransfer) -> Result<(), Box<dyn Error>>
             Event::UserEvent(DesktopEvent::Command(Command::Close { id })) => {
                 sites.remove(&id);
             }
-            Event::UserEvent(DesktopEvent::Command(Command::ImportEdgeLayouts { token })) => {
-                if token.len() == 36
-                    && token
-                        .bytes()
-                        .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-                    && transfer.open_edge(&workspace, token).is_err()
-                {
-                    notify(&app, "molo-import-error", None);
-                }
-            }
             Event::UserEvent(DesktopEvent::Command(Command::Position {
                 tiles,
                 dim,
                 local_audio,
+                audio_mode: mode,
             })) => {
                 inactive_opacity = dim.clamp(20, 100);
                 local_audio_active = local_audio;
+                audio_mode = mode;
                 for (&id, site) in &mut sites {
                     let placement = tiles.iter().find(|tile| tile.id == id);
                     site.position(placement.map(|tile| tile.bounds));
@@ -409,17 +358,22 @@ pub fn run(origin: &str, transfer: LayoutTransfer) -> Result<(), Box<dyn Error>>
             })
         });
         if next != hovered {
-            if let Some(old) = hovered.and_then(|id| sites.get(&id)) {
-                let _ = unsafe { old.audio.SetIsMuted(true) };
-            }
-            if let Some(new) = next.and_then(|id| sites.get(&id)) {
-                let _ = unsafe { new.audio.SetIsMuted(false) };
-            }
             hovered = next;
             notify(&app, "molo-site-hover", hovered);
         }
+        if audio_mode != AudioMode::All {
+            for (&id, site) in &mut sites {
+                if hovered != Some(id) {
+                    site.mute(true);
+                }
+            }
+        }
         for (&id, site) in &mut sites {
-            let dim = site.bounds.is_some()
+            if audio_mode == AudioMode::All || hovered == Some(id) {
+                site.mute(false);
+            }
+            let dim = audio_mode == AudioMode::Dim
+                && site.bounds.is_some()
                 && (hovered.is_some() || local_audio_active)
                 && hovered != Some(id);
             site.dim(if dim { inactive_opacity } else { 100 });

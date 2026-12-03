@@ -9,7 +9,6 @@
   --accent: #d4e99e;
   --ink: #242d13;
   --ease-out: cubic-bezier(.23, 1, .32, 1);
-  --gap: 14px;
   font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
   color: var(--text);
   background: var(--base);
@@ -19,7 +18,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; min-width: 290px; }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .43; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -37,8 +36,8 @@ h1, h2, p { margin: 0; }
 .brand strong { font-weight: 650; }
 .brand svg { width: 30px; height: 30px; color: var(--accent); display: block; }
 .app-actions { display: flex; align-items: center; gap: 4px; }
-main { display: flex; flex-direction: column; min-height: calc(100dvh - 63px); padding: 0 32px; }
-.workspace-heading { display: flex; align-items: end; justify-content: space-between; gap: 18px; padding: 26px 0 21px; }
+main { display: flex; flex-direction: column; height: calc(100dvh - 63px); }
+.workspace-heading { display: flex; flex: none; align-items: end; justify-content: space-between; gap: 18px; padding: 26px 32px 21px; }
 h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; letter-spacing: -.04em; }
 #tile-count { color: var(--muted); margin-top: 8px; font-size: 13px; }
 .toolbar, .button { display: flex; align-items: center; }
@@ -68,13 +67,13 @@ h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; let
   .button:not(:disabled):hover { background: #34382d; color: var(--text); }
   .button.primary:not(:disabled):hover, .empty-add:hover { color: var(--ink); background: #e2f0bd; }
 }
+.wall-scroll { display: flex; flex: 1 0 var(--wall-min, 440px); overflow-x: auto; }
 .wall {
   position: relative;
   display: grid;
   flex: 1;
-  height: calc(100dvh - 214px);
-  min-height: var(--wall-min, 440px);
-  gap: var(--gap);
+  min-width: calc(155px * var(--wall-columns, 1));
+  gap: 0;
   grid-template-columns: var(--column-tracks);
   grid-template-rows: var(--row-tracks);
 }
@@ -84,11 +83,10 @@ h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; let
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 5px;
   background: var(--panel);
 }
-.tile.is-audible { border-color: #85935e; }
+.tile.is-moving { opacity: .58; }
+.tile.is-drop-target { outline: 2px solid var(--accent); outline-offset: -2px; z-index: 1; }
 .screen { position: relative; flex: 1; min-height: 0; background: var(--screen); }
 .picture, .picture video { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .picture { transition: opacity 145ms ease; }
@@ -118,13 +116,15 @@ h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; let
 .tile-info p { font-size: 11px; color: var(--muted); }
 .tile-controls { display: flex; align-items: center; gap: 1px; }
 .button.resize { cursor: nwse-resize; touch-action: none; color: var(--accent); }
+.button.move { cursor: grab; touch-action: none; }
+.is-reordering .button.move { cursor: grabbing; }
 .tile-rule { width: 1px; height: 16px; background: var(--line); margin: 0 3px; flex: none; }
 .audio-indicator { position: absolute; right: 9px; bottom: 9px; display: flex; align-items: center; gap: 5px; background: var(--accent); color: var(--ink); padding: 3px 7px; border-radius: 4px; font-weight: 650; font-size: 11px; pointer-events: none; }
 .audio-indicator svg { width: 13px; height: 13px; }
 .tile-message { position: absolute; inset: auto 9px 9px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; padding: 7px 10px; background: #24261f; border: 1px solid #60654f; border-radius: 6px; color: var(--text); font-size: 12px; }
 .tile-message .button { min-height: 28px; }
 .tile:has(.tile-message:not([hidden])) .audio-indicator { display: none; }
-.status-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 7px 14px; min-height: 45px; padding: 8px 0; color: var(--muted); font-size: 12px; }
+.status-bar { display: flex; flex: none; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 7px 14px; min-height: 45px; padding: 8px 32px; color: var(--muted); font-size: 12px; }
 #audio-status { display: flex; align-items: center; gap: 7px; }
 #audio-status svg { color: var(--accent); }
 dialog {
@@ -150,6 +150,22 @@ dialog::backdrop { background: rgb(8 9 7 / 72%); }
 .check input { margin: 0; }
 .setting input { width: 100%; margin: 12px 0 4px; }
 .setting output { color: var(--accent); font-variant-numeric: tabular-nums; }
+.audio-setting { display: grid; gap: 5px; }
+.audio-setting select, .grid-fields input {
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 10px;
+  color: var(--text);
+  background: #171913;
+  border: 1px solid #616753;
+  border-radius: 7px;
+}
+#opacity-setting { margin-top: 16px; }
+.grid-editor { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.grid-fields { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 9px; }
+.grid-preview { display: grid; gap: 1px; min-height: 84px; padding: 1px; background: #677453; }
+.grid-preview span { background: #363e29; }
+#grid-status { min-height: 18px; margin-top: 12px; }
 .layout-sources { margin-top: 11px; }
 .layout-library { border-top: 1px solid var(--line); margin-top: 17px; padding-top: 13px; }
 .layout-library h3 { margin: 0; font-size: 14px; font-weight: 620; }
@@ -161,11 +177,9 @@ dialog::backdrop { background: rgb(8 9 7 / 72%); }
 .layout-list strong { display: block; overflow-wrap: anywhere; }
 .layout-list .hint { margin-top: 1px; }
 #layout-status { color: var(--accent); margin-top: 12px; }
-#import-edge-layouts { margin-top: 8px; padding-inline: 0; }
-.transfer-page { padding-top: 27px; gap: 12px; }
 
 @media (max-width: 740px) {
-  .app-bar, main { padding-inline: 17px; }
+  .app-bar, .workspace-heading, .status-bar { padding-inline: 17px; }
   .workspace-heading { align-items: start; flex-direction: column; padding-top: 20px; }
   .wall { min-height: var(--wall-min, 440px); }
 }

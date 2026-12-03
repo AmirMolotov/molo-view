@@ -2,9 +2,9 @@
 
 The video wall takes its cues from a film contact sheet. Warm charcoal surrounds the footage, hairline rules align the tile captions, and pale chartreuse marks the live audio selection and primary actions. The footage carries the color. Controls sit in a narrow rail below each video so they remain visible without covering the picture.
 
-The desktop workspace opens with an evenly sized grid. Each tile has a resize grip in its controls. Dragging the grip shares space with neighboring tiles. At narrow widths the grid becomes a single column. Settings and source pickers use the same palette and letterforms as the wall.
+The workspace uses a full-width grid with no gaps or pane borders. Grid setup assigns rows and columns. Each tile has separate handles for reordering and resizing. The default grid becomes a single column at narrow widths, and custom grids retain their selected column count.
 
-Audio responds immediately to the pointer. Video dimming uses a short opacity transition. Resizing tracks the pointer directly. Small press states and dialog entrances honor reduced-motion preferences.
+Hover audio leaves keyboard focus in place. The viewer can also listen to all panes or make hover dim other panes. Video dimming uses a short opacity transition. Dragging tracks the pointer directly. Small press states and dialog entrances honor reduced-motion preferences.
 
 Website tiles show the site's own page and playback controls. Website fullscreen fills the tile's viewing area while the surrounding wall stays visible.
 

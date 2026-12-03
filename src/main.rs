@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use axum::{
     extract::{Json, Path},
     http::{header, HeaderMap, StatusCode},
@@ -115,20 +117,31 @@ async fn demo(Path(name): Path<String>, headers: HeaderMap) -> axum::response::R
     response
 }
 
+#[cfg(windows)]
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn run() -> Result<(), Box<dyn Error>> {
     let layout = layout()?;
     let port = std::env::var("MOLO_PORT").map_or(Ok(43139), |value| value.parse::<u16>())?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                std::io::Error::new(error.kind(), "Molo View's local port is in use. Close any earlier Molo View window and its console, then try again.")
+            } else {
+                error
+            }
+        })?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let router = Router::new()
+    let route = desktop::workspace_route()?;
+    let workspace = format!("{origin}{route}/");
+    let app = Router::new()
         .route(
             "/",
             get(|| async {
                 (
                     [
                         (header::CONTENT_SECURITY_POLICY, CSP),
-                        (header::REFERRER_POLICY, "strict-origin-when-cross-origin"),
+                        (header::REFERRER_POLICY, "no-referrer"),
                     ],
                     axum::response::Html(include_str!("../ui/index.html")),
                 )
@@ -150,20 +163,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/layout", get(move || async move { Json(layout) }))
         .route("/demo/{name}", get(demo));
 
-    println!("Molo View is ready at {origin}. Press Ctrl+C to stop.");
-    #[cfg(windows)]
-    if !std::env::args().any(|argument| argument == "--serve") {
-        let transfer = desktop::LayoutTransfer::default();
-        let router = router.merge(transfer.router());
-        tokio::spawn(async move {
-            if let Err(error) = axum::serve(listener, router).await {
-                eprintln!("{error}");
-            }
-        });
-        return desktop::run(&origin, transfer);
+    let router = Router::new().nest(&format!("{route}/"), app);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    desktop::run(&workspace)
+}
+
+#[cfg(windows)]
+fn main() {
+    if let Err(error) = run() {
+        desktop::show_error(&error.to_string());
     }
-    axum::serve(listener, router).await?;
-    Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Molo View requires Windows.");
 }
 
 #[cfg(test)]

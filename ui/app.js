@@ -1,28 +1,36 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const wall = $("#wall");
+const wallScroll = $("#wall-scroll");
 const sourceDialog = $("#source-dialog");
 const settingsDialog = $("#settings-dialog");
 const layoutsDialog = $("#layouts-dialog");
 const layoutName = $("#layout-name");
 const saveLayoutButton = $("#save-layout");
 const opacity = $("#opacity");
+const audioSetting = $("#audio-mode");
+const gridDialog = $("#grid-dialog");
+const gridRows = $("#grid-rows");
+const gridColumns = $("#grid-columns");
+const gridEmpty = $("#grid-empty");
 const urlInput = $("#source-url");
 const filePicker = $("#file-picker");
 const queueMode = $("#queue-mode");
 const playAll = $("#play-all");
 const singleColumn = matchMedia("(max-width: 520px)");
-const layout = await fetch("/layout").then(response => response.json());
+const layout = await fetch("layout").then(response => response.json());
 
 const icons = {
   mark: '<rect x="2.5" y="2.5" width="19" height="19" rx="3"/><path d="M7 16V8l5 5 5-5v8"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   layouts: '<rect x="7" y="7" width="13" height="13" rx="2"/><path d="M15 7V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1"/>',
+  grid: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/>',
   play: '<path d="m8 5 12 7-12 7z" fill="currentColor" stroke-linejoin="round"/>',
   pause: '<path d="M9 5v14m6-14v14" stroke-width="2.8"/>',
   seek: '<path d="M19 7a8 8 0 1 0 1 9M19 3v5h-5m-3 1 4 3-4 3z"/>',
   next: '<path d="m5 6 10 6-10 6zm14 0v12"/>',
   resize: '<path d="M19 8 8 19m11-5-5 5M19 4v15H4"/>',
+  drag: '<path d="M8 5h.01M16 5h.01M8 12h.01M16 12h.01M8 19h.01M16 19h.01" stroke-width="3"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v6m4-6v6"/>',
@@ -49,18 +57,20 @@ let saved = {};
 try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
 const tiles = [];
 let dim = Math.min(100, Math.max(20, Number(saved.dim) || 78));
+let audioMode = ["hover", "dim", "all"].includes(saved.audioMode) ? saved.audioMode : "hover";
+let customColumns = null;
 let audible = null;
 let editing = null;
 let nextSiteId = 0;
 let sitePlacementFrame;
 let weights = {};
-let edgeImport;
+let moving = false;
 let layoutsDB;
 let savedLayouts = [];
 
 function wallSnapshot(sourceForStorage) {
   return {
-    weights,
+    weights, columns: customColumns,
     tiles: tiles.map(tile => ({
       source: tile.source ? sourceForStorage(tile.source) : null,
       queue: tile.queue.map(sourceForStorage).filter(Boolean),
@@ -69,7 +79,7 @@ function wallSnapshot(sourceForStorage) {
 }
 
 function save() {
-  const state = { ...wallSnapshot(source => source.kind === "file" ? null : source), dim };
+  const state = { ...wallSnapshot(source => source.kind === "file" ? null : source), dim, audioMode };
   try { localStorage.setItem(storageKey, JSON.stringify(state)); } catch {}
 }
 
@@ -94,13 +104,11 @@ async function layoutStorage(mode, operation) {
 
 function restoreWall(state) {
   setAudio(null);
-  for (const tile of tiles.splice(0)) {
-    detach(tile);
-    observeScreens?.unobserve(tile.screen);
-    tile.element.remove();
-  }
+  for (const tile of tiles.splice(0)) removeTile(tile);
   const { gridColumns, gridRows, narrowRows } = state.weights ?? {};
   weights = { gridColumns, gridRows, narrowRows };
+  customColumns = Number.isInteger(state.columns) && state.columns > 0 && state.columns <= layout.maxTiles
+    ? state.columns : null;
   const entries = Array.isArray(state.tiles) && state.tiles.length ? state.tiles : [...samples.map(source => ({ source })), {}];
   entries.slice(0, layout.maxTiles).forEach(({ source, queue }) => {
     addTile(source ? { ...source } : null, Array.isArray(queue) ? queue.map(item => ({ ...item })) : []);
@@ -150,81 +158,6 @@ function renderLayouts() {
   updateSaveLabel();
 }
 
-function transferSource(source) {
-  return source && { kind: source.kind, title: source.title, url: source.url };
-}
-
-async function copyEdgeLayouts(token) {
-  const main = $("main");
-  const title = document.createElement("h1");
-  const status = document.createElement("p");
-  title.textContent = "Import layouts";
-  status.textContent = "Reading the layouts saved in this Edge profile…";
-  status.setAttribute("role", "status");
-  main.replaceChildren(title, status);
-  main.classList.add("transfer-page");
-  $(".app-actions").hidden = true;
-  try {
-    const stored = await layoutStorage("readonly", store => store.getAll());
-    const presets = stored.map(preset => ({
-      ...preset,
-      tiles: preset.tiles.map(tile => ({ source: transferSource(tile.source), queue: tile.queue.map(transferSource) })),
-    }));
-    const response = await fetch("/edge-layouts", {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-molo-transfer": token },
-      body: JSON.stringify(presets),
-    });
-    if (!response.ok) throw new Error();
-    status.textContent = "You can close this Edge window and return to Molo View.";
-  } catch {
-    status.textContent = "The import could not finish. Return to Molo View and try again.";
-  }
-}
-
-function stopEdgeImport(text) {
-  clearInterval(edgeImport);
-  edgeImport = null;
-  $("#import-edge-layouts").disabled = false;
-  layoutStatus(text);
-}
-
-$("#import-edge-layouts").hidden = !window.moloDesktop;
-$("#import-edge-layouts").onclick = () => {
-  const token = crypto.randomUUID();
-  const deadline = Date.now() + 120000;
-  $("#import-edge-layouts").disabled = true;
-  layoutStatus("Opening Edge to read your saved layouts…");
-  native({ type: "import_edge_layouts", token });
-  let checking = false;
-  edgeImport = setInterval(async () => {
-    if (checking) return;
-    checking = true;
-    try {
-      if (Date.now() > deadline) throw new Error();
-      const response = await fetch("/edge-layouts", { headers: { "x-molo-transfer": token } });
-      if (response.status === 204) return;
-      if (!response.ok) throw new Error();
-      const imported = await response.json();
-      const existing = new Set((await layoutStorage("readonly", store => store.getAll())).map(layout => layout.key));
-      const added = imported.filter(layout => !existing.has(layout.key));
-      savedLayouts = await layoutStorage("readwrite", store => {
-        added.forEach(layout => store.add(layout));
-        return store.getAll();
-      });
-      renderLayouts();
-      stopEdgeImport(added.length
-        ? `Imported ${added.length} ${added.length === 1 ? "layout" : "layouts"}. Choose local files again if needed.`
-        : "There are no new layouts in this Edge profile.");
-    } catch {
-      stopEdgeImport("The import could not finish. Try again from Layouts.");
-    } finally {
-      checking = false;
-    }
-  }, 700);
-};
-addEventListener("molo-import-error", () => stopEdgeImport("Microsoft Edge could not open on this computer."));
-
 function webURL(value) {
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
@@ -246,46 +179,49 @@ function sourceFromURL(value) {
 }
 
 function native(command) {
-  if (window.moloDesktop) window.ipc.postMessage(JSON.stringify(command));
+  window.ipc.postMessage(JSON.stringify(command));
 }
 
 function positionSites() {
   const scale = window.devicePixelRatio;
   const size = document.documentElement;
+  const clip = wallScroll.getBoundingClientRect();
   const placement = [];
   const physicalBounds = element => {
     const rect = element.getBoundingClientRect();
-    const x = Math.round(Math.max(0, rect.left) * scale);
+    const x = Math.round(Math.max(0, clip.left, rect.left) * scale);
     const y = Math.round(Math.max(0, rect.top) * scale);
-    const width = Math.round(Math.min(size.clientWidth, rect.right) * scale) - x;
+    const width = Math.round(Math.min(size.clientWidth, clip.left + wallScroll.clientWidth, rect.right) * scale) - x;
     const height = Math.round(Math.min(size.clientHeight, rect.bottom) * scale) - y;
     return width > 0 && height > 0 ? { x, y, width, height } : null;
   };
-  if (!document.hidden && !document.querySelector("dialog[open]")) {
+  if (!moving && !document.hidden && !document.querySelector("dialog[open]")) {
     for (const tile of tiles) {
       if (!tile.siteId || tile.failed) continue;
       const bounds = physicalBounds(tile.screen);
       if (bounds) placement.push({ id: tile.siteId, bounds, hover: physicalBounds(tile.element) || bounds });
     }
   }
-  native({ type: "position", tiles: placement, dim, local_audio: !!audible?.player });
+  native({ type: "position", tiles: placement, dim, local_audio: !!audible?.player, audio_mode: audioMode });
 }
 
 function queueSitePlacement() {
-  if (!window.moloDesktop || sitePlacementFrame) return;
+  if (sitePlacementFrame) return;
   sitePlacementFrame = requestAnimationFrame(() => {
     sitePlacementFrame = null;
     positionSites();
   });
 }
 
-const observeScreens = window.moloDesktop ? new ResizeObserver(queueSitePlacement) : null;
+const observeScreens = new ResizeObserver(queueSitePlacement);
 
 function applyLayout() {
-  const columns = singleColumn.matches ? 1 : layout.columns[tiles.length];
+  const narrow = !customColumns && singleColumn.matches;
+  const columns = customColumns ?? (narrow ? 1 : layout.columns[tiles.length]);
   const rows = Math.ceil(tiles.length / columns);
-  const rowKey = singleColumn.matches ? "narrowRows" : "gridRows";
-  wall.style.setProperty("--wall-min", `${Math.max(440, rows * 215)}px`);
+  const rowKey = narrow ? "narrowRows" : "gridRows";
+  wallScroll.style.setProperty("--wall-min", `${Math.max(440, rows * 215)}px`);
+  wall.style.setProperty("--wall-columns", columns);
   applyTracks("--column-tracks", "gridColumns", columns);
   applyTracks("--row-tracks", rowKey, rows);
   tiles.forEach((tile, index) => {
@@ -295,6 +231,7 @@ function applyLayout() {
     tile.element.style.gridColumn = column + 1;
     tile.element.style.gridRow = row + 1;
     tile.resize.disabled = columns < 2 && rows < 2;
+    tile.move.disabled = tiles.length < 2;
     tile.element.setAttribute("aria-label", `Tile ${index + 1}`);
   });
   $("#add-tile").disabled = tiles.length >= layout.maxTiles;
@@ -302,6 +239,64 @@ function applyLayout() {
   queueSitePlacement();
   updateGlobalPlayback();
 }
+
+function removeTile(tile) {
+  detach(tile);
+  observeScreens.unobserve(tile.screen);
+  tile.element.remove();
+}
+
+function gridRequest() {
+  const rows = gridRows.valueAsNumber;
+  const columns = gridColumns.valueAsNumber;
+  const count = rows * columns;
+  const valid = gridRows.validity.valid && gridColumns.validity.valid && count <= layout.maxTiles;
+  const occupied = valid && tiles.slice(count).some(tile => tile.source || tile.queue.length);
+  return { rows, columns, count, valid, occupied };
+}
+
+function updateGridSetup() {
+  const { rows, columns, count, valid, occupied } = gridRequest();
+  const preview = $("#grid-preview");
+  preview.replaceChildren();
+  if (valid) {
+    preview.style.gridTemplate = `repeat(${rows}, 1fr) / repeat(${columns}, 1fr)`;
+    for (let index = 0; index < count; index++) preview.append(document.createElement("span"));
+  }
+  $("#grid-status").textContent = !valid ? `Choose a grid of up to ${layout.maxTiles} tiles.`
+    : gridEmpty.checked && tiles.some(tile => tile.source || tile.queue.length) ? "This replaces the current panes and their sources."
+    : occupied ? "Move occupied tiles into the first slots before shrinking, or start with empty tiles."
+    : `${count} ${count === 1 ? "tile" : "tiles"}`;
+  $("#apply-grid").textContent = gridEmpty.checked ? "Create empty grid" : "Apply grid";
+  $("#apply-grid").disabled = !valid || (occupied && !gridEmpty.checked);
+}
+
+$("#grid-setup").onclick = () => {
+  gridColumns.value = customColumns ?? layout.columns[tiles.length];
+  gridRows.value = Math.ceil(tiles.length / Number(gridColumns.value));
+  gridEmpty.checked = false;
+  updateGridSetup();
+  gridDialog.showModal();
+  setAudio(null);
+};
+gridRows.max = gridColumns.max = layout.maxTiles;
+$("#grid-form").oninput = updateGridSetup;
+$("#grid-form").onsubmit = event => {
+  event.preventDefault();
+  const { columns, count, valid, occupied } = gridRequest();
+  if (!valid || (occupied && !gridEmpty.checked)) return;
+  if (gridEmpty.checked) {
+    for (const tile of tiles.splice(0)) removeTile(tile);
+  } else {
+    for (const tile of tiles.splice(count)) removeTile(tile);
+  }
+  while (tiles.length < count) addTile();
+  customColumns = columns;
+  weights = {};
+  gridDialog.close();
+  applyLayout();
+  save();
+};
 
 function applyTracks(property, key, count) {
   const values = weights[key];
@@ -365,20 +360,88 @@ function connectResize(tile) {
   };
 }
 
+function moveTile(tile, target) {
+  const from = tiles.indexOf(tile);
+  const to = tiles.indexOf(target);
+  if (from < 0 || to < 0 || from === to) return;
+  [tiles[from], tiles[to]] = [tiles[to], tiles[from]];
+  tiles.forEach((item, index) => {
+    const next = wall.children[index];
+    if (item.element === next) return;
+    if (wall.moveBefore) wall.moveBefore(item.element, next ?? null);
+    else wall.insertBefore(item.element, next ?? null);
+  });
+  applyLayout();
+  save();
+}
+
+function connectMove(tile) {
+  let start;
+  let target;
+  const handle = tile.move;
+  const tileAtPointer = event => {
+    const element = document.elementFromPoint(event.clientX, event.clientY)?.closest(".tile");
+    return tiles.find(item => item.element === element);
+  };
+  handle.onpointerdown = event => {
+    if (event.button !== 0 || start || moving) return;
+    start = { x: event.clientX, y: event.clientY };
+    handle.setPointerCapture(event.pointerId);
+  };
+  handle.onpointermove = event => {
+    if (!start || !handle.hasPointerCapture(event.pointerId)) return;
+    if (!moving && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) return;
+    if (!moving) {
+      moving = true;
+      wall.classList.add("is-reordering");
+      tile.element.classList.add("is-moving");
+      setAudio(null);
+      positionSites();
+    }
+    const next = tileAtPointer(event);
+    target?.element.classList.remove("is-drop-target");
+    target = next !== tile ? next : null;
+    target?.element.classList.add("is-drop-target");
+  };
+  handle.onpointerup = event => {
+    if (start && moving && handle.hasPointerCapture(event.pointerId)) moveTile(tile, tileAtPointer(event));
+  };
+  handle.onlostpointercapture = () => {
+    start = null;
+    if (!moving) return;
+    moving = false;
+    target?.element.classList.remove("is-drop-target");
+    target = null;
+    wall.classList.remove("is-reordering");
+    tile.element.classList.remove("is-moving");
+    queueSitePlacement();
+  };
+  handle.onkeydown = event => {
+    const index = tiles.indexOf(tile);
+    const { column, columns } = tile.grid;
+    const positions = { ArrowLeft: column > 0 ? index - 1 : -1, ArrowRight: column < columns - 1 ? index + 1 : -1,
+      ArrowUp: index - columns, ArrowDown: index + columns };
+    if (!(event.key in positions)) return;
+    event.preventDefault();
+    moveTile(tile, tiles[positions[event.key]]);
+  };
+}
+
 function syncAudio(tile) {
-  const active = audible === tile && !!(tile.player || tile.siteId) && !tile.failed;
+  const active = (audioMode === "all" || audible === tile) && !!(tile.player || tile.siteId) && !tile.failed;
+  const dimOthers = audioMode === "dim" && dim < 100;
   tile.player?.mute(!active);
-  tile.element.classList.toggle("is-audible", active);
-  tile.element.classList.toggle("is-dim", !!audible && audible !== tile && !!tile.source);
-  tile.indicator.hidden = !active;
+  tile.element.classList.toggle("is-dim", dimOthers && !!audible && audible !== tile && !!tile.source);
+  tile.indicator.hidden = audioMode !== "dim" || !active;
 }
 
 function setAudio(tile) {
   const previous = audible;
-  audible = !document.hidden && (tile?.player || tile?.siteId) && !tile.failed && !document.querySelector("dialog[open]") ? tile : null;
+  audible = audioMode !== "all" && !moving && !document.hidden && (tile?.player || tile?.siteId) && !tile.failed && !document.querySelector("dialog[open]") ? tile : null;
   if (previous) syncAudio(previous);
   tiles.forEach(other => { if (other !== previous) syncAudio(other); });
-  $("#audio-label").textContent = audible ? `Audio · ${audible.title.textContent}` : "Hover a tile to hear it";
+  $("#audio-label").textContent = audioMode === "all" ? "Audio on all panes"
+    : audible ? `Audio · ${audible.title.textContent}` : "Hover a tile to hear it";
   queueSitePlacement();
 }
 
@@ -388,6 +451,7 @@ function setDim(value) {
   opacity.value = dim;
   $("#opacity-value").value = `${dim}%`;
   $("#opacity-status").textContent = dim === 100 ? "Dimming off" : `Inactive opacity ${dim}%`;
+  tiles.forEach(syncAudio);
   queueSitePlacement();
 }
 
@@ -450,7 +514,7 @@ function addTile(source = null, queue = []) {
     message: $(".tile-message", element), messageText: $(".tile-message [role=status]", element),
     permission: $(".tile-message button", element), indicator: $(".audio-indicator", element),
     play: $(".play", element), seek: $(".seek", element), next: $(".next", element),
-    resize: $(".resize", element),
+    resize: $(".resize", element), move: $(".move", element),
   };
   $(".source", element).onclick = $(".empty-add", element).onclick = () => openSource(tile);
   tile.play.onclick = () => tile.playing ? tile.player?.pause() : tile.player?.play();
@@ -467,8 +531,9 @@ function addTile(source = null, queue = []) {
   });
   tiles.push(tile);
   wall.append(element);
-  observeScreens?.observe(tile.screen);
+  observeScreens.observe(tile.screen);
   connectResize(tile);
+  connectMove(tile);
   updateTile(tile);
   if (source) loadSource(tile, source);
   return tile;
@@ -498,11 +563,10 @@ function nativePlayer(tile, source, autoPlay) {
   const video = document.createElement("video");
   const objectUrl = source.kind === "file" ? URL.createObjectURL(source.file) : null;
   video.playsInline = true;
-  video.muted = true;
-  video.defaultMuted = true;
+  video.muted = audioMode !== "all";
   video.preload = "auto";
   if (source.kind === "demo") video.dataset.demo = "";
-  video.src = objectUrl || source.url;
+  video.src = objectUrl || (source.kind === "demo" ? source.url.replace(/^\//, "") : source.url);
   const play = () => video.play().catch(error => {
     if (error.name === "NotAllowedError" && video.isConnected) message(tile, "Press Play to start this video.");
   });
@@ -550,10 +614,6 @@ async function loadSource(tile, source, autoPlay = false) {
   applyLayout();
   try {
     if (source.kind === "site") {
-      if (!window.moloDesktop) {
-        fail(tile, "Open MoloView.exe to view websites inside tiles.");
-        return;
-      }
       tile.siteId = ++nextSiteId;
       native({ type: "open", id: tile.siteId, url: source.url });
       queueSitePlacement();
@@ -609,10 +669,9 @@ function chooseSources(sources) {
 
 $("#add-tile").onclick = () => {
   if (tiles.length >= layout.maxTiles) return;
-  const tile = addTile();
+  addTile();
   applyLayout();
   save();
-  openSource(tile);
 };
 $("#settings").onclick = () => {
   settingsDialog.showModal();
@@ -625,7 +684,7 @@ $("#layouts").onclick = async () => {
   $("#layout-empty").hidden = false;
   $("#layout-empty").textContent = "Loading layouts…";
   saveLayoutButton.disabled = true;
-  if (!edgeImport) layoutStatus("");
+  layoutStatus("");
   try {
     savedLayouts = await layoutStorage("readonly", store => store.getAll());
     renderLayouts();
@@ -676,10 +735,9 @@ $("#remove-tile").onclick = () => {
   if (!editing || tiles.length <= 1) return;
   const tile = editing;
   sourceDialog.close();
-  detach(tile);
-  observeScreens?.unobserve(tile.screen);
   tiles.splice(tiles.indexOf(tile), 1);
-  tile.element.remove();
+  removeTile(tile);
+  if (customColumns > tiles.length) customColumns = tiles.length;
   applyLayout();
   save();
   $("#add-tile").focus();
@@ -718,25 +776,34 @@ document.querySelectorAll(".close-dialog").forEach(button => {
   button.onclick = () => button.closest("dialog").close();
 });
 opacity.oninput = () => { setDim(Number(opacity.value)); save(); };
+function updateAudioSetting() {
+  audioSetting.value = audioMode;
+  $("#opacity-setting").hidden = $("#opacity-status").hidden = audioMode !== "dim";
+  setAudio(null);
+}
+audioSetting.onchange = () => {
+  audioMode = audioSetting.value;
+  updateAudioSetting();
+  save();
+};
 singleColumn.addEventListener("change", applyLayout);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) setAudio(null);
   positionSites();
 });
-if (window.moloDesktop) {
-  addEventListener("scroll", queueSitePlacement);
-  addEventListener("resize", queueSitePlacement);
-  const dialogObserver = new MutationObserver(positionSites);
-  document.querySelectorAll("dialog").forEach(dialog => dialogObserver.observe(dialog, { attributes: true, attributeFilter: ["open"] }));
-  addEventListener("molo-site-hover", event => {
-    const tile = tiles.find(item => item.siteId && item.siteId === event.detail);
-    if (tile || audible?.siteId) setAudio(tile);
-  });
-  addEventListener("molo-site-error", event => {
-    const tile = tiles.find(item => item.siteId === event.detail);
-    if (tile) fail(tile, "This website could not open. Check the address or choose another source.");
-  });
-}
+addEventListener("scroll", queueSitePlacement);
+wallScroll.addEventListener("scroll", queueSitePlacement);
+addEventListener("resize", queueSitePlacement);
+const dialogObserver = new MutationObserver(positionSites);
+document.querySelectorAll("dialog").forEach(dialog => dialogObserver.observe(dialog, { attributes: true, attributeFilter: ["open"] }));
+addEventListener("molo-site-hover", event => {
+  const tile = tiles.find(item => item.siteId && item.siteId === event.detail);
+  if (audioMode !== "all" && (tile || audible?.siteId)) setAudio(tile);
+});
+addEventListener("molo-site-error", event => {
+  const tile = tiles.find(item => item.siteId === event.detail);
+  if (tile) fail(tile, "This website could not open. Check the address or choose another source.");
+});
 window.addEventListener("blur", () => {
   if (!audible?.siteId) setAudio(null);
 });
@@ -745,6 +812,5 @@ document.documentElement.addEventListener("pointerleave", () => {
 });
 applyIcons(document);
 setDim(dim);
-const transferToken = new URLSearchParams(location.hash.slice(1)).get("molo-layout-transfer");
-if (!window.moloDesktop && transferToken) copyEdgeLayouts(transferToken);
-else restoreWall(saved);
+updateAudioSetting();
+restoreWall(saved);
