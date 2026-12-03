@@ -1,6 +1,5 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const wall = $("#wall");
-const splitter = $("#splitter");
 const sourceDialog = $("#source-dialog");
 const settingsDialog = $("#settings-dialog");
 const layoutsDialog = $("#layouts-dialog");
@@ -11,7 +10,6 @@ const urlInput = $("#source-url");
 const filePicker = $("#file-picker");
 const queueMode = $("#queue-mode");
 const playAll = $("#play-all");
-const compact = matchMedia("(max-width: 740px)");
 const singleColumn = matchMedia("(max-width: 520px)");
 const layout = await fetch("/layout").then(response => response.json());
 
@@ -19,14 +17,11 @@ const icons = {
   mark: '<rect x="2.5" y="2.5" width="19" height="19" rx="3"/><path d="M7 16V8l5 5 5-5v8"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
-  grid: '<rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M12 4v16M4 12h16"/>',
   layouts: '<rect x="7" y="7" width="13" height="13" rx="2"/><path d="M15 7V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1"/>',
-  focus: '<rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M14 4v16m0-8h6"/>',
   play: '<path d="m8 5 12 7-12 7z" fill="currentColor" stroke-linejoin="round"/>',
   pause: '<path d="M9 5v14m6-14v14" stroke-width="2.8"/>',
   seek: '<path d="M19 7a8 8 0 1 0 1 9M19 3v5h-5m-3 1 4 3-4 3z"/>',
   next: '<path d="m5 6 10 6-10 6zm14 0v12"/>',
-  expand: '<path d="M13 4h7v7m0-7-6 6M11 20H4v-7m0 7 6-6"/>',
   resize: '<path d="M19 8 8 19m11-5-5 5M19 4v15H4"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -53,10 +48,7 @@ const storageKey = "molo-view-wall-v1";
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
 const tiles = [];
-let mode;
-let split;
 let dim = Math.min(100, Math.max(20, Number(saved.dim) || 78));
-let lead = null;
 let audible = null;
 let editing = null;
 let nextSiteId = 0;
@@ -68,7 +60,7 @@ let savedLayouts = [];
 
 function wallSnapshot(sourceForStorage) {
   return {
-    mode, split, weights, lead: tiles.indexOf(lead),
+    weights,
     tiles: tiles.map(tile => ({
       source: tile.source ? sourceForStorage(tile.source) : null,
       queue: tile.queue.map(sourceForStorage).filter(Boolean),
@@ -107,14 +99,12 @@ function restoreWall(state) {
     observeScreens?.unobserve(tile.screen);
     tile.element.remove();
   }
-  mode = state.mode === "grid" ? "grid" : "focus";
-  split = Number(state.split) || 66;
-  weights = { ...state.weights };
+  const { gridColumns, gridRows, narrowRows } = state.weights ?? {};
+  weights = { gridColumns, gridRows, narrowRows };
   const entries = Array.isArray(state.tiles) && state.tiles.length ? state.tiles : [...samples.map(source => ({ source })), {}];
   entries.slice(0, layout.maxTiles).forEach(({ source, queue }) => {
     addTile(source ? { ...source } : null, Array.isArray(queue) ? queue.map(item => ({ ...item })) : []);
   });
-  lead = tiles[state.lead] || tiles[0];
   applyLayout();
 }
 
@@ -144,7 +134,7 @@ function renderLayouts() {
     const count = preset.tiles.length;
     name.textContent = preset.name;
     detail.className = "hint";
-    detail.textContent = `${preset.mode === "grid" ? "Grid" : "Focus"} · ${count} ${count === 1 ? "tile" : "tiles"} · ${preset.withSources ? "Sources included" : "Layout only"}`;
+    detail.textContent = `${count} ${count === 1 ? "tile" : "tiles"} · ${preset.withSources ? "Sources included" : "Layout only"}`;
     open.className = "button outlined";
     open.textContent = "Open";
     open.setAttribute("aria-label", `Open ${preset.name}`);
@@ -292,39 +282,24 @@ function queueSitePlacement() {
 const observeScreens = window.moloDesktop ? new ResizeObserver(queueSitePlacement) : null;
 
 function applyLayout() {
-  if (!tiles.includes(lead)) lead = tiles[0];
-  const focused = mode === "focus" && tiles.length > 1;
-  const sideStrip = focused && !compact.matches;
-  const stacked = focused && compact.matches;
-  const columns = sideStrip ? 2 : stacked || singleColumn.matches ? 1 : layout.columns[tiles.length];
-  const rows = sideStrip ? tiles.length - 1 : Math.ceil(tiles.length / columns);
-  const rowKey = sideStrip ? "focusRows" : stacked ? "stackedRows" : singleColumn.matches ? "narrowRows" : "gridRows";
-  wall.classList.toggle("is-focus", sideStrip);
-  wall.style.setProperty("--wall-min", `${Math.max(440, rows * (sideStrip ? 172 : 215))}px`);
+  const columns = singleColumn.matches ? 1 : layout.columns[tiles.length];
+  const rows = Math.ceil(tiles.length / columns);
+  const rowKey = singleColumn.matches ? "narrowRows" : "gridRows";
+  wall.style.setProperty("--wall-min", `${Math.max(440, rows * 215)}px`);
   applyTracks("--column-tracks", "gridColumns", columns);
   applyTracks("--row-tracks", rowKey, rows);
-  const leadIndex = tiles.indexOf(lead);
   tiles.forEach((tile, index) => {
-    const isLead = focused && tile === lead;
-    const stripIndex = index > leadIndex ? index - 1 : index;
-    const column = sideStrip ? Number(!isLead) : index % columns;
-    const row = sideStrip ? isLead ? 0 : stripIndex : stacked ? isLead ? 0 : stripIndex + 1 : Math.floor(index / columns);
-    tile.grid = { columns, rows, column, row, rowKey, sideStrip, spansRows: sideStrip && isLead };
-    tile.element.classList.toggle("is-lead", isLead);
+    const column = index % columns;
+    const row = Math.floor(index / columns);
+    tile.grid = { columns, rows, column, row, rowKey };
     tile.element.style.gridColumn = column + 1;
-    tile.element.style.gridRow = tile.grid.spansRows ? "1 / -1" : row + 1;
+    tile.element.style.gridRow = row + 1;
     tile.resize.disabled = columns < 2 && rows < 2;
-    tile.promote.setAttribute("aria-pressed", String(isLead));
-    const name = isLead ? "Switch to grid" : "Make this the focus tile";
-    tile.promote.setAttribute("aria-label", name);
-    tile.promote.title = name;
     tile.element.setAttribute("aria-label", `Tile ${index + 1}`);
   });
-  $("#focus-layout").setAttribute("aria-pressed", String(mode === "focus"));
-  $("#grid-layout").setAttribute("aria-pressed", String(mode === "grid"));
   $("#add-tile").disabled = tiles.length >= layout.maxTiles;
   $("#tile-count").textContent = `${tiles.filter(tile => tile.source).length} sources · ${tiles.length} ${tiles.length === 1 ? "tile" : "tiles"}`;
-  setSplit(split);
+  queueSitePlacement();
   updateGlobalPlayback();
 }
 
@@ -346,7 +321,7 @@ function resizeTracks(sizes, index, delta, minimum) {
 function resizeStart(tile) {
   const style = getComputedStyle(wall);
   return {
-    ...tile.grid, split, width: wall.clientWidth,
+    ...tile.grid,
     columnSizes: style.gridTemplateColumns.split(" ").map(Number.parseFloat),
     rowSizes: style.gridTemplateRows.split(" ").map(Number.parseFloat),
   };
@@ -354,14 +329,10 @@ function resizeStart(tile) {
 
 function resizeTile(start, dx, dy) {
   if (dx !== null && start.columns > 1) {
-    if (start.sideStrip) {
-      setSplit(start.split + (100 * dx / start.width));
-    } else {
-      weights.gridColumns = resizeTracks(start.columnSizes, start.column, dx, 155);
-      applyTracks("--column-tracks", "gridColumns", start.columns);
-    }
+    weights.gridColumns = resizeTracks(start.columnSizes, start.column, dx, 155);
+    applyTracks("--column-tracks", "gridColumns", start.columns);
   }
-  if (dy !== null && start.rows > 1 && !start.spansRows) {
+  if (dy !== null && start.rows > 1) {
     weights[start.rowKey] = resizeTracks(start.rowSizes, start.row, dy, 112);
     applyTracks("--row-tracks", start.rowKey, start.rows);
   }
@@ -392,14 +363,6 @@ function connectResize(tile) {
     resizeTile(resizeStart(tile), ...movements[event.key]);
     save();
   };
-}
-
-function setSplit(value) {
-  split = Math.min(layout.maxSplit, Math.max(layout.minSplit, Math.round(value)));
-  wall.style.setProperty("--split", `${split}%`);
-  splitter.setAttribute("aria-valuenow", split);
-  splitter.setAttribute("aria-valuetext", `Focus tile width ${split}%`);
-  queueSitePlacement();
 }
 
 function syncAudio(tile) {
@@ -487,18 +450,12 @@ function addTile(source = null, queue = []) {
     message: $(".tile-message", element), messageText: $(".tile-message [role=status]", element),
     permission: $(".tile-message button", element), indicator: $(".audio-indicator", element),
     play: $(".play", element), seek: $(".seek", element), next: $(".next", element),
-    promote: $(".promote", element), resize: $(".resize", element),
+    resize: $(".resize", element),
   };
   $(".source", element).onclick = $(".empty-add", element).onclick = () => openSource(tile);
   tile.play.onclick = () => tile.playing ? tile.player?.pause() : tile.player?.play();
   tile.seek.onclick = () => tile.player?.seek();
   tile.next.onclick = () => nextVideo(tile);
-  tile.promote.onclick = () => {
-    mode = mode === "focus" && lead === tile ? "grid" : "focus";
-    lead = tile;
-    applyLayout();
-    save();
-  };
   element.addEventListener("pointerenter", event => {
     if (event.pointerType === "mouse") setAudio(tile);
   });
@@ -650,13 +607,6 @@ function chooseSources(sources) {
   save();
 }
 
-for (const [button, value] of [["#focus-layout", "focus"], ["#grid-layout", "grid"]]) {
-  $(button).onclick = () => {
-    mode = value;
-    applyLayout();
-    save();
-  };
-}
 $("#add-tile").onclick = () => {
   if (tiles.length >= layout.maxTiles) return;
   const tile = addTile();
@@ -768,7 +718,6 @@ document.querySelectorAll(".close-dialog").forEach(button => {
   button.onclick = () => button.closest("dialog").close();
 });
 opacity.oninput = () => { setDim(Number(opacity.value)); save(); };
-compact.addEventListener("change", applyLayout);
 singleColumn.addEventListener("change", applyLayout);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) setAudio(null);
@@ -794,33 +743,8 @@ window.addEventListener("blur", () => {
 document.documentElement.addEventListener("pointerleave", () => {
   if (!audible?.siteId) setAudio(null);
 });
-splitter.onpointerdown = event => {
-  if (event.button !== 0 || splitter.hasPointerCapture(event.pointerId)) return;
-  if (splitter.classList.contains("dragging")) return;
-  splitter.setPointerCapture(event.pointerId);
-  splitter.classList.add("dragging");
-};
-splitter.onpointermove = event => {
-  if (!splitter.hasPointerCapture(event.pointerId)) return;
-  const bounds = wall.getBoundingClientRect();
-  setSplit((event.clientX - bounds.left) / bounds.width * 100);
-};
-splitter.onlostpointercapture = () => {
-  splitter.classList.remove("dragging");
-  save();
-};
-splitter.onkeydown = event => {
-  const values = { ArrowLeft: split - 2, ArrowRight: split + 2, Home: layout.minSplit, End: layout.maxSplit };
-  if (!(event.key in values)) return;
-  event.preventDefault();
-  setSplit(values[event.key]);
-  save();
-};
-
 applyIcons(document);
 setDim(dim);
-splitter.setAttribute("aria-valuemin", layout.minSplit);
-splitter.setAttribute("aria-valuemax", layout.maxSplit);
 const transferToken = new URLSearchParams(location.hash.slice(1)).get("molo-layout-transfer");
 if (!window.moloDesktop && transferToken) copyEdgeLayouts(transferToken);
 else restoreWall(saved);

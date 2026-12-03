@@ -18,8 +18,6 @@ const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
-    min_split: i64,
-    max_split: i64,
     columns: Vec<i64>,
     max_tiles: usize,
 }
@@ -34,8 +32,6 @@ fn layout() -> Result<Layout, Box<dyn Error>> {
         Ok(rune::from_value(vm.call([name], (input,))?)?)
     };
     Ok(Layout {
-        min_split: call("split", 0_i64)?,
-        max_split: call("split", 100_i64)?,
         columns: (0..=MAX_TILES)
             .map(|count| call("columns", count as i64))
             .collect::<Result<_, _>>()?,
@@ -177,7 +173,6 @@ mod tests {
     #[test]
     fn rune_sets_grid_limits() {
         let result = layout().unwrap();
-        assert_eq!((result.min_split, result.max_split), (45, 78));
         assert_eq!(
             (result.columns[1], result.columns[4], result.columns[9]),
             (1, 2, 3)

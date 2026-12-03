@@ -23,17 +23,11 @@
         <p id="tile-count"></p>
       </div>
       <div class="toolbar">
-        <div class="segments" role="group" aria-label="Wall layout">
-          <button class="button quiet" id="focus-layout" data-icon="focus" aria-pressed="true">Focus</button>
-          <button class="button quiet" id="grid-layout" data-icon="grid" aria-pressed="false">Grid</button>
-        </div>
         <button class="button quiet" id="play-all" data-icon="play">Play all</button>
         <button class="button primary" id="add-tile" data-icon="plus">Add tile</button>
       </div>
     </section>
-    <div class="wall" id="wall" aria-label="Video tiles">
-      <div class="splitter" id="splitter" tabindex="0" role="separator" aria-label="Resize focus tile" aria-orientation="vertical"></div>
-    </div>
+    <div class="wall" id="wall" aria-label="Video tiles"></div>
     <footer class="status-bar">
       <span id="audio-status"><span data-icon="volume"></span><span id="audio-label">Hover a tile to hear it</span></span>
       <span id="opacity-status"></span>
@@ -108,7 +102,6 @@
           <button class="button icon quiet seek" aria-label="Skip forward 10 seconds" title="Skip forward 10 seconds" data-icon="seek"></button>
           <button class="button icon quiet next" aria-label="Next video" title="Next video" data-icon="next" hidden></button>
           <span class="tile-rule"></span>
-          <button class="button icon quiet promote" aria-label="Make this the focus tile" title="Make this the focus tile" data-icon="expand"></button>
           <button class="button icon quiet source" aria-label="Change source" title="Change source" data-icon="more"></button>
           <button class="button icon quiet resize" aria-label="Resize tile" title="Drag to resize tile" data-icon="resize"></button>
         </div>
