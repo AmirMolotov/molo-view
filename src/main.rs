@@ -1,12 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
-use axum::{
-    extract::{Json, Path},
-    http::{header, HeaderMap, StatusCode},
-    response::IntoResponse,
-    routing::get,
-    Router,
-};
+use http::{header, HeaderValue, Response, StatusCode};
 use serde::Serialize;
 use std::{error::Error, sync::Arc};
 use url::Url;
@@ -49,123 +43,125 @@ fn web_url(value: &str) -> Option<Url> {
     .then_some(url)
 }
 
-fn asset(kind: &'static str, body: &'static [u8]) -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, kind),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        body,
-    )
+fn asset<'a>(kind: &'static str, body: &'a [u8]) -> Response<&'a [u8]> {
+    let mut response = Response::new(body);
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    response
 }
 
-async fn demo(Path(name): Path<String>, headers: HeaderMap) -> axum::response::Response {
-    let bytes: &[u8] = match name.as_str() {
+fn demo(name: &str, range: Option<&str>) -> Response<&'static [u8]> {
+    let bytes: &[u8] = match name {
         "surf.mp4" => include_bytes!("../ui/demo/surf.mp4"),
         "second.mp4" => include_bytes!("../ui/demo/second.mp4"),
         "third.mp4" => include_bytes!("../ui/demo/third.mp4"),
-        _ => return StatusCode::NOT_FOUND.into_response(),
+        _ => return missing(),
     };
     let length = bytes.len();
-    let mut response = asset("video/mp4", bytes).into_response();
-    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        let endpoints = range.strip_prefix("bytes=").and_then(|v| v.split_once('-'));
-        if let Some((start, end)) = endpoints {
-            let bounds = if start.is_empty() {
-                end.parse::<usize>()
-                    .ok()
-                    .map(|size| (length.saturating_sub(size), length - 1))
+    let mut response = asset("video/mp4", bytes);
+    if let Some((start, end)) = range
+        .and_then(|value| value.strip_prefix("bytes="))
+        .and_then(|value| value.split_once('-'))
+    {
+        let bounds = if start.is_empty() {
+            end.parse::<usize>()
+                .ok()
+                .map(|size| (length.saturating_sub(size), length - 1))
+        } else {
+            let end = if end.is_empty() {
+                Some(length - 1)
             } else {
-                let end = if end.is_empty() {
-                    Some(length - 1)
-                } else {
-                    end.parse::<usize>().ok()
-                };
-                start
-                    .parse::<usize>()
-                    .ok()
-                    .zip(end.map(|end| end.min(length - 1)))
+                end.parse::<usize>().ok().map(|end| end.min(length - 1))
             };
-            if let Some((start, end)) = bounds.filter(|(start, end)| start <= end) {
-                response = (
-                    StatusCode::PARTIAL_CONTENT,
-                    [
-                        (header::CONTENT_TYPE, "video/mp4"),
-                        (
-                            header::CONTENT_RANGE,
-                            &format!("bytes {start}-{end}/{length}"),
-                        ),
-                    ],
-                    &bytes[start..=end],
-                )
-                    .into_response();
-            } else {
-                response = (
-                    StatusCode::RANGE_NOT_SATISFIABLE,
-                    [(header::CONTENT_RANGE, format!("bytes */{length}"))],
-                )
-                    .into_response();
-            }
+            start.parse::<usize>().ok().zip(end)
+        };
+        let content_range = if let Some((start, end)) = bounds.filter(|(start, end)| start <= end) {
+            *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+            *response.body_mut() = &bytes[start..=end];
+            format!("bytes {start}-{end}/{length}")
+        } else {
+            *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+            *response.body_mut() = &[];
+            format!("bytes */{length}")
+        };
+        if let Ok(value) = HeaderValue::from_str(&content_range) {
+            response.headers_mut().insert(header::CONTENT_RANGE, value);
         }
     }
+    response
+        .headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    response
+}
+
+fn missing() -> Response<&'static [u8]> {
+    let mut response = Response::new(&[][..]);
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    response
+}
+
+fn workspace_response<'a>(
+    path: Option<&str>,
+    method: &str,
+    range: Option<&str>,
+    layout: &'a [u8],
+) -> Response<&'a [u8]> {
+    let mut response = if !matches!(method, "GET" | "HEAD") {
+        let mut response = Response::new(&[][..]);
+        *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+        response
+    } else {
+        match path {
+            Some("") => {
+                let mut response = asset(
+                    "text/html; charset=utf-8",
+                    include_bytes!("../ui/index.html"),
+                );
+                response.headers_mut().insert(
+                    header::REFERRER_POLICY,
+                    HeaderValue::from_static("no-referrer"),
+                );
+                response
+            }
+            Some("style.css") => {
+                asset("text/css; charset=utf-8", include_bytes!("../ui/style.css"))
+            }
+            Some("app.js") => asset(
+                "text/javascript; charset=utf-8",
+                include_bytes!("../ui/app.js"),
+            ),
+            Some("layout") => asset("application/json", layout),
+            Some(path) if path.starts_with("demo/") => demo(&path["demo/".len()..], range),
+            _ => missing(),
+        }
+    };
+    let length = response.body().len();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     response.headers_mut().insert(
-        header::ACCEPT_RANGES,
-        header::HeaderValue::from_static("bytes"),
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
     );
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if method == "HEAD" {
+        *response.body_mut() = &[];
+    }
     response
 }
 
 #[cfg(windows)]
-#[tokio::main]
-async fn run() -> Result<(), Box<dyn Error>> {
-    let layout = layout()?;
+fn run() -> Result<(), Box<dyn Error>> {
+    let layout = serde_json::to_vec(&layout()?)?;
     let port = std::env::var("MOLO_PORT").map_or(Ok(43139), |value| value.parse::<u16>())?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AddrInUse {
-                std::io::Error::new(error.kind(), "Molo View's local port is in use. Close any earlier Molo View window and its console, then try again.")
-            } else {
-                error
-            }
-        })?;
-    let origin = format!("http://{}", listener.local_addr()?);
+    // Keep the WebView2 storage origin used by previous versions.
     let route = desktop::workspace_route()?;
-    let workspace = format!("{origin}{route}/");
-    let app = Router::new()
-        .route(
-            "/",
-            get(|| async {
-                (
-                    [
-                        (header::CONTENT_SECURITY_POLICY, CSP),
-                        (header::REFERRER_POLICY, "no-referrer"),
-                    ],
-                    axum::response::Html(include_str!("../ui/index.html")),
-                )
-            }),
-        )
-        .route(
-            "/style.css",
-            get(|| async { asset("text/css; charset=utf-8", include_bytes!("../ui/style.css")) }),
-        )
-        .route(
-            "/app.js",
-            get(|| async {
-                asset(
-                    "text/javascript; charset=utf-8",
-                    include_bytes!("../ui/app.js"),
-                )
-            }),
-        )
-        .route("/layout", get(move || async move { Json(layout) }))
-        .route("/demo/{name}", get(demo));
-
-    let router = Router::new().nest(&format!("{route}/"), app);
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
-    desktop::run(&workspace)
+    let workspace = format!("http://127.0.0.1:{port}{route}/");
+    desktop::run(&workspace, layout)
 }
 
 #[cfg(windows)]

@@ -1,4 +1,4 @@
-use crate::web_url;
+use crate::{web_url, workspace_response};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
@@ -20,13 +20,16 @@ use tao::{
     window::{Fullscreen, Icon, Window, WindowBuilder},
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler, WebResourceRequestedEventHandler,
     Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_8, COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        ICoreWebView2_22, ICoreWebView2_8, COREWEBVIEW2_KEY_EVENT_KIND,
+        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+        COREWEBVIEW2_PHYSICAL_KEY_STATUS, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
     },
 };
-use windows_core::Interface;
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows_core::{Interface, HSTRING, PWSTR};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     Graphics::Gdi::ScreenToClient,
@@ -243,6 +246,7 @@ fn create_site(
     url: &str,
 ) -> Result<Site, Box<dyn Error>> {
     let popup_origin = workspace.clone();
+    let resource_origin = workspace.clone();
     let page_events = proxy.clone();
     let shortcut_events = proxy.clone();
     // Only the injected listener knows this capability. Site pages do not get the workspace bridge.
@@ -252,7 +256,6 @@ fn create_site(
         include_str!("../ui/site-view.js")
     );
     let view = WebViewBuilder::new_with_web_context(context)
-        .with_url(url)
         .with_focused(false)
         .with_visible(false)
         .with_initialization_script(site_script)
@@ -285,6 +288,8 @@ fn create_site(
             NewWindowResponse::Deny
         })
         .build_as_child(window)?;
+    intercept_workspace(&view, &resource_origin, None)?;
+    view.load_url(url)?;
     let audio: ICoreWebView2_8 = view.webview().cast()?;
     unsafe { audio.SetIsMuted(true)? };
     Ok(Site {
@@ -424,7 +429,86 @@ pub fn show_error(message: &str) {
     }
 }
 
-pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
+fn intercept_workspace(
+    view: &WebView,
+    workspace: &url::Url,
+    layout: Option<Vec<u8>>,
+) -> windows_core::Result<()> {
+    let webview = view.webview();
+    let origin = workspace.origin();
+    let filter = HSTRING::from(format!("{}/*", origin.ascii_serialization()));
+    let prefix = workspace.path().to_owned();
+    let environment = view.environment();
+    unsafe {
+        if let Ok(webview) = webview.cast::<ICoreWebView2_22>() {
+            webview.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                &filter,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        } else {
+            webview.AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        }
+        webview.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let request = args.Request()?;
+                let mut uri = PWSTR::null();
+                request.Uri(&mut uri)?;
+                let uri = take_pwstr(uri);
+                let url = web_url(&uri).filter(|url| url.origin() == origin);
+                let mut method = PWSTR::null();
+                request.Method(&mut method)?;
+                let method = take_pwstr(method);
+                let headers = request.Headers()?;
+                let header = HSTRING::from("Range");
+                let mut range = PWSTR::null();
+                let mut has_range = Default::default();
+                headers.Contains(&header, &mut has_range)?;
+                if has_range.as_bool() {
+                    headers.GetHeader(&header, &mut range)?;
+                }
+                let range = (!range.is_null()).then(|| take_pwstr(range));
+                // Only the main WebView receives app content. Website frames get a local 404.
+                let path = layout
+                    .as_ref()
+                    .and(url.as_ref())
+                    .and_then(|url| url.path().strip_prefix(&prefix));
+                let response = workspace_response(
+                    path,
+                    &method,
+                    range.as_deref(),
+                    layout.as_deref().unwrap_or_default(),
+                );
+                let mut headers = String::new();
+                for (name, value) in response.headers() {
+                    if let Ok(value) = value.to_str() {
+                        let _ = writeln!(headers, "{name}: {value}\r");
+                    }
+                }
+                let status = response.status();
+                let body = response.body();
+                let stream = if body.is_empty() {
+                    None
+                } else {
+                    Some(SHCreateMemStream(Some(body)).ok_or_else(windows_core::Error::from_thread)?)
+                };
+                let response = environment.CreateWebResourceResponse(
+                    stream.as_ref(),
+                    i32::from(status.as_u16()),
+                    &HSTRING::from(status.canonical_reason().unwrap_or("")),
+                    &HSTRING::from(headers),
+                )?;
+                args.SetResponse(&response)
+            })),
+            &mut 0,
+        )
+    }
+}
+
+pub fn run(address: &str, layout: Vec<u8>) -> Result<(), Box<dyn Error>> {
     let workspace = url::Url::parse(address)?;
     let profile =
         PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?)
@@ -461,7 +545,6 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
     let ipc_url = app_url.clone();
     let ipc_events = events.clone();
     let app = WebViewBuilder::new_with_web_context(&mut context)
-        .with_url(address)
         .with_background_color((24, 26, 22, 255))
         .with_navigation_handler(move |url| web_url(&url).as_ref() == Some(&app_url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
@@ -473,6 +556,8 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
             }
         })
         .build(&window)?;
+    intercept_workspace(&app, &workspace, Some(layout))?;
+    app.load_url(address)?;
     let main_audio: ICoreWebView2_8 = app.webview().cast()?;
     let presentation = Cell::new(Presentation::default());
     presentation_shortcuts(&app, events.clone())?;
