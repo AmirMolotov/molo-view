@@ -1,7 +1,8 @@
 token => {
   const updateMessage = "molo-view-video-framing";
   const requestMessage = "molo-view-video-framing-request";
-  const pauseMessage = "molo-view-pause-all";
+  const playbackMessage = "molo-view-site-playback";
+  const pausedMedia = new Set();
   const sheet = new CSSStyleSheet();
   document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   let framing;
@@ -45,9 +46,21 @@ token => {
   }
 
   addEventListener("message", ({ source, data }) => {
-    if (data?.type === pauseMessage && source === parent) {
-      document.querySelectorAll("video, audio").forEach(media => media.pause());
-      for (let index = 0; index < frames.length; index++) frames[index].postMessage({ type: pauseMessage }, "*");
+    if (data?.type === playbackMessage && source === parent && typeof data.playing === "boolean") {
+      if (data.playing) {
+        for (const media of pausedMedia) {
+          if (media.isConnected && media.paused && !media.ended) media.play().catch(() => {});
+        }
+        pausedMedia.clear();
+      } else {
+        for (const media of document.querySelectorAll("video, audio")) {
+          if (!media.paused && !media.ended) {
+            pausedMedia.add(media);
+            media.pause();
+          }
+        }
+      }
+      for (let index = 0; index < frames.length; index++) frames[index].postMessage(data, "*");
       return;
     }
     if (data?.type === requestMessage) {

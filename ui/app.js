@@ -75,6 +75,7 @@ const storageKey = "molo-view-wall-v1";
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem(storageKey)) || {}; } catch {}
 const tiles = [];
+let pausedPlayers = null;
 let dim = Math.min(100, Math.max(20, Number(saved.dim) || 78));
 let audioMode = ["hover", "dim", "all"].includes(saved.audioMode) ? saved.audioMode : "hover";
 let hoverAudioOnly = saved.hoverAudioOnly ?? (audioMode !== "dim");
@@ -135,6 +136,7 @@ async function layoutStorage(mode, operation) {
 
 function restoreWall(state) {
   importStatus.textContent = "";
+  pausedPlayers = null;
   setCropTile(null);
   setAudio(null);
   for (const tile of tiles.splice(0)) removeTile(tile);
@@ -757,7 +759,7 @@ function setDim(value) {
 function updateGlobalPlayback() {
   playAll.disabled = !tiles.some(tile => tile.player && tile.player.ready !== false && !tile.failed);
   const playing = tiles.some(tile => tile.playing);
-  playAll.textContent = playing ? "Pause all" : "Play all";
+  playAll.textContent = playing ? "Pause all" : pausedPlayers ? "Resume all" : "Play all";
   icon(playAll, playing ? "pause" : "play");
 }
 
@@ -850,6 +852,7 @@ function addTile(source = null, queue = [], framing) {
 
 function detach(tile) {
   tile.revision++;
+  pausedPlayers?.delete(tile.player);
   if (tile.siteId) {
     native({ type: "close", id: tile.siteId });
     tile.siteId = null;
@@ -1123,13 +1126,27 @@ $("#layout-form").onsubmit = async event => {
     saveLayoutButton.disabled = false;
   }
 };
-playAll.onclick = () => {
-  if (tiles.some(tile => tile.playing)) native({ type: "pause_all" });
-  else tiles.forEach(tile => { if (!tile.failed) tile.player?.play(); });
-};
-addEventListener("molo-pause-all", () => {
-  tiles.forEach(tile => tile.player?.pause());
-});
+function togglePlayback(includeSites) {
+  const playing = tiles.filter(tile => tile.video && !tile.video.paused && !tile.video.ended);
+  if (playing.length || (includeSites && !pausedPlayers && tiles.some(tile => tile.siteId))) {
+    pausedPlayers ??= new Set();
+    for (const tile of playing) {
+      pausedPlayers.add(tile.player);
+      tile.player.pause();
+    }
+    native({ type: "site_playback", playing: false });
+  } else {
+    const toResume = pausedPlayers;
+    pausedPlayers = null;
+    for (const tile of tiles) {
+      if (!tile.failed && (!toResume || toResume.has(tile.player))) tile.player?.play();
+    }
+    if (toResume) native({ type: "site_playback", playing: true });
+  }
+  updateGlobalPlayback();
+}
+playAll.onclick = () => togglePlayback(false);
+addEventListener("molo-toggle-playback", () => togglePlayback(true));
 $("#source-form").onsubmit = event => {
   event.preventDefault();
   try {
@@ -1264,7 +1281,7 @@ addEventListener("keydown", event => {
   if (event.key === " ") {
     if (event.target !== playAll && event.target instanceof Element && event.target.closest("button, [role=button]")) return;
     event.preventDefault();
-    native({ type: "pause_all" });
+    togglePlayback(true);
     return;
   }
   const key = event.key.toLowerCase();
