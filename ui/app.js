@@ -23,8 +23,11 @@ const gridEmpty = $("#grid-empty");
 const addTileOptions = $("#add-tile-options");
 const addTilesBelow = $("#add-tiles-below");
 const addTilesRight = $("#add-tiles-right");
+const centerHoverButton = $("#center-hover");
 const urlInput = $("#source-url");
 const filePicker = $("#file-picker");
+const importPicker = $("#import-files");
+const importStatus = $("#import-status");
 const queueMode = $("#queue-mode");
 const playAll = $("#play-all");
 const singleColumn = matchMedia("(max-width: 520px)");
@@ -38,6 +41,7 @@ const icons = {
   grid: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/>',
   row: '<rect x="4" y="4" width="16" height="7" rx="1.5"/><path d="M12 14v6m-3-3h6"/>',
   column: '<rect x="4" y="4" width="7" height="16" rx="1.5"/><path d="M17 9v6m-3-3h6"/>',
+  center: '<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M9 3h6m-6 18h6M3 9v6m18-6v6"/>',
   fullscreen: '<path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-6 0H4v-5"/>',
   videos: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>',
   play: '<path d="m8 5 12 7-12 7z" fill="currentColor" stroke-linejoin="round"/>',
@@ -75,6 +79,12 @@ let dim = Math.min(100, Math.max(20, Number(saved.dim) || 78));
 let audioMode = ["hover", "dim", "all"].includes(saved.audioMode) ? saved.audioMode : "hover";
 let hoverAudioOnly = saved.hoverAudioOnly ?? (audioMode !== "dim");
 let customColumns = null;
+let centerHover = saved.centerHover === true;
+let centerSlots = [];
+let centerCandidate = null;
+let centerLock = null;
+let centerTimer;
+let pointerOnWall = false;
 let audible = null;
 let hoveredWebsite = null;
 let editing = null;
@@ -100,7 +110,7 @@ function wallSnapshot(sourceForStorage) {
 }
 
 function save() {
-  const state = { ...wallSnapshot(source => source.kind === "file" ? null : source), dim, audioMode, hoverAudioOnly };
+  const state = { ...wallSnapshot(source => source.kind === "file" ? null : source), dim, audioMode, hoverAudioOnly, centerHover };
   try { localStorage.setItem(storageKey, JSON.stringify(state)); } catch {}
 }
 
@@ -124,6 +134,7 @@ async function layoutStorage(mode, operation) {
 }
 
 function restoreWall(state) {
+  importStatus.textContent = "";
   setCropTile(null);
   setAudio(null);
   for (const tile of tiles.splice(0)) removeTile(tile);
@@ -304,7 +315,7 @@ function positionSites() {
     }
   }
   native({ type: "position", tiles: placement, dim, local_audio: !!audible?.player,
-    audio_mode: audioMode, audio_only: hoverAudioOnly });
+    audio_mode: audioMode, audio_only: hoverAudioOnly, center_hover: centerHover, center_audio: audible?.siteId });
 }
 
 function queueSitePlacement() {
@@ -329,6 +340,77 @@ function currentRows(columns = currentColumns()) {
   return Math.ceil(tiles.length / columns);
 }
 
+function layoutCenterView() {
+  const live = new Set(tiles);
+  centerSlots = centerSlots.filter(tile => live.delete(tile));
+  centerSlots.push(...live);
+  if (!centerSlots.length) {
+    wall.style.removeProperty("--center-min-width");
+    return;
+  }
+  if (!centerSlots[0].source) {
+    const firstVideo = centerSlots.findIndex(tile => tile.source);
+    if (firstVideo > 0) [centerSlots[0], centerSlots[firstVideo]] = [centerSlots[firstVideo], centerSlots[0]];
+  }
+
+  const sides = [[], [], [], []];
+  centerSlots.slice(1).forEach((tile, index) => sides[index % sides.length].push(tile));
+  const [top, left, right, bottom] = sides;
+  const x = [left.length ? 21 : 0, right.length ? 21 : 0];
+  const y = [top.length ? 22 : 0, bottom.length ? 22 : 0];
+  const centerHeight = 100 - y[0] - y[1];
+  const place = (tile, x, y, width, height) => {
+    tile.element.style.setProperty("--center-slot", `${y}% ${100 - x - width}% ${100 - y - height}% ${x}%`);
+    tile.element.classList.toggle("is-centered", tile === centerSlots[0]);
+  };
+  place(centerSlots[0], x[0], y[0], 100 - x[0] - x[1], centerHeight);
+  for (const edge of [top, bottom]) {
+    const width = 100 / edge.length;
+    const isTop = edge === top;
+    edge.forEach((tile, index) => place(tile, width * index, isTop ? 0 : 100 - y[1], width, y[isTop ? 0 : 1]));
+  }
+  for (const edge of [left, right]) {
+    const height = centerHeight / edge.length;
+    const isLeft = edge === left;
+    edge.forEach((tile, index) => place(tile, isLeft ? 0 : 100 - x[1], y[0] + height * index, x[isLeft ? 0 : 1], height));
+  }
+  wall.style.setProperty("--center-min-width", `${Math.max(top.length, bottom.length) * 128}px`);
+  wallArea.style.setProperty("--wall-min", `${Math.max(440, Math.max(left.length, right.length) * 160)}px`);
+}
+
+function promoteCenterTile(tile) {
+  const index = centerSlots.indexOf(tile);
+  if (!centerHover || index < 1 || !tile.source || !tiles.includes(tile)) return;
+  centerLock = centerSlots[0];
+  [centerSlots[0], centerSlots[index]] = [tile, centerSlots[0]];
+  layoutCenterView();
+  if (pointerOnWall) setAudio(tile);
+  queueSitePlacement();
+}
+
+function updateCenterPointer(x, y) {
+  if (!centerHover) return;
+  const element = x === undefined ? null : document.elementFromPoint(x, y);
+  const hoveredTile = element?.closest(".tile");
+  const tile = hoveredTile ? tiles.find(item => item.element === hoveredTile) : null;
+  const overWall = !!tile && !appHidden;
+  if (pointerOnWall !== overWall) {
+    pointerOnWall = overWall;
+    setAudio(overWall ? centerSlots[0] : null);
+  }
+  if (centerLock && tile === centerLock) return;
+  centerLock = null;
+  const candidate = overWall && tile.source ? tile : null;
+  if (candidate === centerCandidate) return;
+  centerCandidate = candidate;
+  clearTimeout(centerTimer);
+  if (candidate && candidate !== centerSlots[0]) {
+    centerTimer = setTimeout(() => {
+      if (!appHidden && !document.querySelector("dialog[open]")) promoteCenterTile(candidate);
+    }, 140);
+  }
+}
+
 function applyLayout() {
   const narrow = !customColumns && singleColumn.matches;
   const columns = currentColumns();
@@ -342,12 +424,15 @@ function applyLayout() {
     const column = index % columns;
     const row = Math.floor(index / columns);
     tile.grid = { columns, rows, column, row, rowKey };
-    tile.element.style.gridColumn = column + 1;
-    tile.element.style.gridRow = row + 1;
+    tile.element.style.gridColumn = centerHover ? "" : column + 1;
+    tile.element.style.gridRow = centerHover ? "" : row + 1;
     tile.resize.disabled = columns < 2 && rows < 2;
     tile.move.disabled = tiles.length < 2;
+    if (centerHover && tile.source) tile.element.tabIndex = 0;
+    else tile.element.removeAttribute("tabindex");
     tile.element.setAttribute("aria-label", `Tile ${index + 1}`);
   });
+  if (centerHover) layoutCenterView();
   $("#tile-count").textContent = `${tiles.filter(tile => tile.source).length} sources · ${tiles.length} ${tiles.length === 1 ? "tile" : "tiles"}`;
   queueSitePlacement();
   updateGlobalPlayback();
@@ -363,6 +448,7 @@ function removeTile(tile) {
 function closeTile(tile) {
   const index = tiles.indexOf(tile);
   if (index < 0) return;
+  importStatus.textContent = "";
   tiles.splice(index, 1);
   removeTile(tile);
   if (customColumns > tiles.length) customColumns = tiles.length || null;
@@ -420,6 +506,7 @@ $("#grid-form").onsubmit = event => {
 };
 
 function applyGrid(rows, columns, empty = false, keepSizes = false) {
+  importStatus.textContent = "";
   const count = rows * columns;
   const oldColumns = currentColumns();
   const oldRows = currentRows(oldColumns);
@@ -709,6 +796,7 @@ function fail(tile, reason) {
 }
 
 function openSource(tile) {
+  importStatus.textContent = "";
   editing = tile;
   urlInput.value = "";
   filePicker.value = "";
@@ -737,14 +825,17 @@ function addTile(source = null, queue = [], framing) {
   tile.next.onclick = () => nextVideo(tile);
   tile.close.onclick = () => closeTile(tile);
   tile.crop.onclick = () => setCropTile(cropTile === tile ? null : tile);
+  element.addEventListener("focus", () => {
+    if (centerHover && tile.source) promoteCenterTile(tile);
+  });
   element.addEventListener("pointerenter", event => {
-    if (event.pointerType === "mouse") setAudio(tile);
+    if (!centerHover && event.pointerType === "mouse") setAudio(tile);
   });
   element.addEventListener("pointerleave", () => {
-    if (audible === tile) setAudio(null);
+    if (!centerHover && audible === tile) setAudio(null);
   });
   element.addEventListener("pointermove", event => {
-    if (event.pointerType === "mouse" && audible !== tile && tile.player && !tile.failed) setAudio(tile);
+    if (!centerHover && event.pointerType === "mouse" && audible !== tile && tile.player && !tile.failed) setAudio(tile);
   });
   tiles.push(tile);
   wall.append(element);
@@ -893,6 +984,24 @@ function chooseSources(sources) {
   assignSources(editing, sources, queueMode.checked && editing.source);
 }
 
+function emptyTiles() {
+  return tiles.filter(tile => !tile.source && !tile.queue.length);
+}
+
+function importVideos(sources) {
+  if (!sources.length) return;
+  const available = emptyTiles();
+  if (sources.length > available.length) {
+    const selected = sources.length === 1 ? "1 video selected" : `${sources.length} videos selected`;
+    const spaces = available.length === 1 ? "1 empty tile" : `${available.length} empty tiles`;
+    importStatus.textContent = `${selected}, ${spaces}. Add tiles or choose fewer videos.`;
+    return;
+  }
+  sources.forEach((source, index) => loadSource(available[index], source, true));
+  save();
+  importStatus.textContent = sources.length === 1 ? "1 video imported." : `${sources.length} videos imported.`;
+}
+
 function connectSourceDrop(tile) {
   const acceptsDrop = event => event.dataTransfer?.types.some(type =>
     ["Files", "text/uri-list", "text/plain"].includes(type));
@@ -1016,25 +1125,42 @@ $("#source-form").onsubmit = event => {
 };
 urlInput.oninput = () => urlInput.setCustomValidity("");
 sourceDialog.addEventListener("close", () => urlInput.setCustomValidity(""));
-$("#browse").onclick = async () => {
+async function browseVideoSources(fallback, onChoose) {
+  fallback.value = "";
   if (!window.showOpenFilePicker) {
-    filePicker.click();
+    fallback.click();
     return;
   }
-  const tile = editing;
+  let handles;
   try {
-    const handles = await window.showOpenFilePicker({
+    handles = await window.showOpenFilePicker({
       multiple: true,
       types: [{ description: "Video files", accept: { "video/*": [".mkv", ".mp4", ".webm", ".mov", ".m4v", ".ogv"] } }],
     });
-    if (sourceDialog.open && editing === tile) {
-      chooseSources(handles.map(handle => ({ kind: "file", title: handle.name, handle })));
-    }
   } catch (error) {
-    if (error.name !== "AbortError") filePicker.click();
+    if (error.name !== "AbortError") fallback.click();
+    return;
   }
+  onChoose(handles.map(handle => ({ kind: "file", title: handle.name, handle })));
+}
+
+$("#browse").onclick = () => {
+  const tile = editing;
+  browseVideoSources(filePicker, sources => {
+    if (sourceDialog.open && editing === tile) chooseSources(sources);
+  });
 };
-filePicker.onchange = () => chooseSources(Array.from(filePicker.files, file => ({ kind: "file", title: file.name, file })));
+$("#import-videos").onclick = () => {
+  if (!emptyTiles().length) {
+    importStatus.textContent = "Add empty tiles in Grid setup before importing.";
+    return;
+  }
+  importStatus.textContent = "";
+  browseVideoSources(importPicker, importVideos);
+};
+for (const [picker, onChoose] of [[filePicker, chooseSources], [importPicker, importVideos]]) {
+  picker.onchange = () => onChoose(Array.from(picker.files, file => ({ kind: "file", title: file.name, file })));
+}
 document.querySelectorAll(".close-dialog").forEach(button => {
   button.onclick = () => button.closest("dialog").close();
 });
@@ -1044,7 +1170,7 @@ function updateAudioSetting() {
   audioSetting.value = audioMode === "all" ? "all" : "hover";
   hoverAudioSetting.checked = hoverAudioOnly;
   $("#opacity-setting").hidden = $("#opacity-status").hidden = audioMode !== "dim";
-  const hovered = hoveredWebsite?.siteId && tiles.includes(hoveredWebsite)
+  const hovered = centerHover ? (pointerOnWall ? centerSlots[0] : null) : hoveredWebsite?.siteId && tiles.includes(hoveredWebsite)
     ? hoveredWebsite : tiles.find(tile => tile.element.matches(":hover"));
   setAudio(hovered);
 }
@@ -1068,6 +1194,28 @@ hoverAudioSetting.onchange = toggleHoverAudio;
 addEventListener("molo-toggle-hover-audio", toggleHoverAudio);
 addEventListener("molo-toggle-audio-mode", toggleAudioMode);
 const presentation = action => native({ type: "presentation", action });
+function showCenterView() {
+  wall.classList.toggle("is-center-hover", centerHover);
+  centerHoverButton.setAttribute("aria-pressed", centerHover);
+  clearTimeout(centerTimer);
+  centerCandidate = centerLock = null;
+  pointerOnWall = false;
+  centerSlots = [];
+  setAudio(null);
+  applyLayout();
+}
+centerHoverButton.onclick = () => {
+  centerHover = !centerHover;
+  showCenterView();
+  save();
+};
+addEventListener("pointermove", event => {
+  if (event.pointerType === "mouse") updateCenterPointer(event.clientX, event.clientY);
+});
+addEventListener("molo-center-pointer", ({ detail }) => {
+  if (detail) updateCenterPointer(detail[0] / devicePixelRatio, detail[1] / devicePixelRatio);
+  else updateCenterPointer();
+});
 $("#fullscreen").onclick = () => presentation("fullscreen");
 $("#videos-only").onclick = () => presentation("videos_only");
 addEventListener("molo-presentation", ({ detail }) => {
@@ -1077,6 +1225,7 @@ addEventListener("molo-presentation", ({ detail }) => {
   }
   const changedVisibility = appHidden !== detail.hidden;
   appHidden = detail.hidden;
+  if (appHidden) updateCenterPointer();
   document.body.classList.toggle("videos-only", detail.videosOnly);
   $("#fullscreen").setAttribute("aria-pressed", detail.fullscreen);
   $("#videos-only").setAttribute("aria-pressed", detail.videosOnly);
@@ -1117,20 +1266,21 @@ document.querySelectorAll("dialog").forEach(dialog => dialogObserver.observe(dia
 addEventListener("molo-site-hover", event => {
   const tile = tiles.find(item => item.siteId && item.siteId === event.detail);
   hoveredWebsite = tile ?? null;
-  if (audioMode !== "all" && (tile || audible?.siteId)) setAudio(tile);
+  if (!centerHover && audioMode !== "all" && (tile || audible?.siteId)) setAudio(tile);
 });
 addEventListener("molo-site-error", event => {
   const tile = tiles.find(item => item.siteId === event.detail);
   if (tile) fail(tile, "This website could not open. Check the address or choose another source.");
 });
 window.addEventListener("blur", () => {
-  if (!audible?.siteId) setAudio(null);
+  if (!centerHover && !audible?.siteId) setAudio(null);
 });
 document.documentElement.addEventListener("pointerleave", () => {
-  if (!audible?.siteId) setAudio(null);
+  if (!centerHover && !audible?.siteId) setAudio(null);
 });
 applyIcons(document);
 setDim(dim);
 updateAudioSetting();
 restoreWall(saved);
+showCenterView();
 presentation("sync");

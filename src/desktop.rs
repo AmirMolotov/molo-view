@@ -59,6 +59,8 @@ enum Command {
         local_audio: bool,
         audio_mode: AudioMode,
         audio_only: bool,
+        center_hover: bool,
+        center_audio: Option<u32>,
     },
     Presentation {
         action: PresentationAction,
@@ -481,10 +483,13 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
     let mut local_audio_active = false;
     let mut audio_mode = AudioMode::Hover;
     let mut audio_only = true;
+    let mut center_hover = false;
+    let mut center_audio = None;
+    let mut reported_pointer = None;
     let mut restore_audio = false;
     event_loop.run(move |event, _, control| {
         let hwnd = window.hwnd() as HWND;
-        *control = if sites.is_empty() || presentation.get().hidden {
+        *control = if (sites.is_empty() && !center_hover) || presentation.get().hidden {
             ControlFlow::Wait
         } else {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(30))
@@ -513,6 +518,7 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
                         presentation.set(state);
                         let _ = unsafe { main_audio.SetIsMuted(true) };
                         hovered = None;
+                        reported_pointer = None;
                         local_audio_active = false;
                         for site in sites.values_mut() {
                             site.mute(true);
@@ -580,11 +586,18 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
                 local_audio,
                 audio_mode: mode,
                 audio_only: passive,
+                center_hover: center_mode,
+                center_audio: center_source,
             })) => {
                 inactive_opacity = dim.clamp(20, 100);
                 local_audio_active = local_audio;
                 audio_mode = mode;
                 audio_only = passive;
+                if center_mode && !center_hover && !presentation.get().hidden {
+                    *control = ControlFlow::Poll;
+                }
+                center_hover = center_mode;
+                center_audio = center_source;
                 if restore_audio && !presentation.get().hidden {
                     let _ = unsafe { main_audio.SetIsMuted(false) };
                     restore_audio = false;
@@ -613,10 +626,20 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
             }
             _ => {}
         }
-        if presentation.get().hidden || (sites.is_empty() && hovered.is_none()) {
+        if presentation.get().hidden {
             return;
         }
-        let next = pointer(&window).and_then(|point| {
+        let point = (center_hover || !sites.is_empty()).then(|| pointer(&window)).flatten();
+        let center_pointer = point.filter(|_| center_hover).map(|point| (point.x, point.y));
+        if center_pointer != reported_pointer {
+            reported_pointer = center_pointer;
+            if let Ok(detail) = serde_json::to_string(&center_pointer) {
+                let _ = app.evaluate_script(&format!(
+                    "dispatchEvent(new CustomEvent('molo-center-pointer', {{detail:{detail}}}))"
+                ));
+            }
+        }
+        let next = point.and_then(|point| {
             sites.iter().find_map(|(&id, site)| {
                 site.hover
                     .filter(|bounds| bounds.contains(point))
@@ -627,21 +650,22 @@ pub fn run(address: &str) -> Result<(), Box<dyn Error>> {
             hovered = next;
             notify(&app, "molo-site-hover", hovered);
         }
+        let audio_site = if center_hover { center_audio } else { hovered };
         if audio_mode != AudioMode::All {
             for (&id, site) in &mut sites {
-                if hovered != Some(id) {
+                if audio_site != Some(id) {
                     site.mute(true);
                 }
             }
         }
         for (&id, site) in &mut sites {
-            if audio_mode == AudioMode::All || hovered == Some(id) {
+            if audio_mode == AudioMode::All || audio_site == Some(id) {
                 site.mute(false);
             }
             let dim = audio_mode == AudioMode::Dim
                 && site.bounds.is_some()
-                && (hovered.is_some() || local_audio_active)
-                && hovered != Some(id);
+                && (audio_site.is_some() || local_audio_active)
+                && audio_site != Some(id);
             site.dim(if dim { inactive_opacity } else { 100 });
         }
     });

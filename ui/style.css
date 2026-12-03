@@ -41,6 +41,7 @@ main { display: flex; flex-direction: column; height: calc(100dvh - 63px); }
 .workspace-heading { display: flex; flex: none; align-items: end; justify-content: space-between; gap: 18px; padding: 26px 32px 21px; }
 h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; letter-spacing: -.04em; }
 #tile-count { color: var(--muted); margin-top: 8px; font-size: 13px; }
+#import-status:not(:empty) { margin-top: 4px; color: var(--accent); font-size: 13px; max-width: 34ch; }
 .toolbar, .button { display: flex; align-items: center; }
 .toolbar { gap: 9px; flex-wrap: wrap; justify-content: end; }
 .button {
@@ -107,6 +108,11 @@ h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; let
   overflow: hidden;
   background: var(--panel);
 }
+.wall.is-center-hover { min-width: var(--center-min-width, 0px); }
+.wall.is-center-hover > .tile { position: absolute; inset: var(--center-slot); }
+.wall.is-center-hover > .tile:not(.is-centered) .tile-bar,
+.wall.is-center-hover .move, .wall.is-center-hover .resize { display: none; }
+.wall.is-center-hover > .tile:focus-visible { outline-offset: -2px; }
 .tile.is-moving { opacity: .58; }
 .tile:is(.is-drop-target, .is-source-drop) { outline: 3px solid var(--accent); outline-offset: -3px; z-index: 1; }
 .tile:is(.is-drop-target, .is-source-drop) .tile-bar { background: #313b24; }
