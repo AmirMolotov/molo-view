@@ -39,7 +39,7 @@ h1, h2, p { margin: 0; }
 .app-actions { display: flex; align-items: center; gap: 4px; }
 main { display: flex; flex-direction: column; height: calc(100dvh - 63px); }
 .workspace-heading { display: flex; flex: none; align-items: end; justify-content: space-between; gap: 18px; padding: 26px 32px 21px; }
-h1 { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; letter-spacing: -.04em; }
+#workspace-title { font-size: clamp(31px, 4vw, 48px); font-weight: 580; line-height: 1.02; letter-spacing: -.04em; white-space: nowrap; }
 #tile-count { color: var(--muted); margin-top: 8px; font-size: 13px; }
 #import-status:not(:empty) { margin-top: 4px; color: var(--accent); font-size: 13px; max-width: 34ch; }
 .toolbar, .button { display: flex; align-items: center; }

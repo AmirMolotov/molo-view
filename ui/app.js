@@ -28,6 +28,7 @@ const urlInput = $("#source-url");
 const filePicker = $("#file-picker");
 const importPicker = $("#import-files");
 const importStatus = $("#import-status");
+const shuffleVideosButton = $("#shuffle-videos");
 const queueMode = $("#queue-mode");
 const playAll = $("#play-all");
 const singleColumn = matchMedia("(max-width: 520px)");
@@ -53,6 +54,7 @@ const icons = {
   drag: '<path d="M8 5h.01M16 5h.01M8 12h.01M16 12h.01M8 19h.01M16 19h.01" stroke-width="3"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  shuffle: '<path d="M3 5h2c5 0 9 14 14 14h2m-4-4 4 4-4 4M3 19h2c1.7 0 3.3-1.6 4.8-3.8m4.4-6.4C15.7 6.6 17.3 5 19 5h2m-4-4 4 4-4 4"/>',
   volume: '<path d="M3 9v6h4l5 4V5L7 9zm13 0a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/>',
   settings: '<path d="M4 6h4m5 0h7M4 12h9m5 0h2M4 18h2m5 0h9"/><circle cx="10.5" cy="6" r="2"/><circle cx="15.5" cy="12" r="2"/><circle cx="8.5" cy="18" r="2"/>',
 };
@@ -435,7 +437,9 @@ function applyLayout() {
     tile.element.setAttribute("aria-label", `Tile ${index + 1}`);
   });
   if (centerHover) layoutCenterView();
-  $("#tile-count").textContent = `${tiles.filter(tile => tile.source).length} sources · ${tiles.length} ${tiles.length === 1 ? "tile" : "tiles"}`;
+  const sources = tiles.filter(tile => tile.source);
+  $("#tile-count").textContent = `${sources.length} sources · ${tiles.length} ${tiles.length === 1 ? "tile" : "tiles"}`;
+  shuffleVideosButton.disabled = sources.filter(tile => tile.source.kind === "file").length < 2;
   queueSitePlacement();
   updateGlobalPlayback();
 }
@@ -1018,6 +1022,32 @@ function importVideos(sources) {
   importStatus.textContent = sources.length === 1 ? "1 video imported." : `${sources.length} videos imported.`;
 }
 
+function shuffleVideos() {
+  const positions = [];
+  tiles.forEach((tile, index) => {
+    if (tile.source?.kind === "file") positions.push(index);
+  });
+  if (positions.length < 2) return;
+
+  const original = positions.map(index => tiles[index]);
+  const shuffled = original.slice();
+  do {
+    for (let index = shuffled.length - 1; index > 0; index--) {
+      const other = Math.floor(Math.random() * (index + 1));
+      [shuffled[index], shuffled[other]] = [shuffled[other], shuffled[index]];
+    }
+  } while (shuffled.every((tile, index) => tile === original[index]));
+
+  const replacements = new Map(original.map((tile, index) => [tile, shuffled[index]]));
+  centerSlots = centerSlots.map(tile => replacements.get(tile) ?? tile);
+  positions.forEach((position, index) => { tiles[position] = shuffled[index]; });
+  syncTileOrder();
+  applyLayout();
+  if (centerHover && pointerOnWall) setAudio(centerSlots[0]);
+  save();
+  importStatus.textContent = `Shuffled ${shuffled.length} videos.`;
+}
+
 function connectSourceDrop(tile) {
   const acceptsDrop = event => event.dataTransfer?.types.some(type =>
     ["Files", "text/uri-list", "text/plain"].includes(type));
@@ -1191,6 +1221,7 @@ $("#import-videos").onclick = () => {
   importStatus.textContent = "";
   browseVideoSources(importPicker, importVideos);
 };
+shuffleVideosButton.onclick = shuffleVideos;
 for (const [picker, onChoose] of [[filePicker, chooseSources], [importPicker, importVideos]]) {
   picker.onchange = () => onChoose(Array.from(picker.files, file => ({ kind: "file", title: file.name, file })));
 }
